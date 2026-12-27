@@ -1,33 +1,117 @@
-# Kasumi Shinkei · SpikingBrain 2.0 on GGML
+# Kasumi Shinkei · SpikingBrain 2.0 Think on GGML
 
-This example implements one hybrid decoder block for the SpikingBrain 2.0
-5B text configuration. It includes both attention paths, their projections
-and merge, both residuals and the gated MLP. It decodes one FP32 token at a
-time for one sequence on GGML CPU. The default llama.cpp build is unchanged.
-There is no checkpoint loader, GGUF conversion or text generation yet.
+Experimental CPU decoder for one 5B text checkpoint. This example builds
+separately from llama.cpp. Only the Shinkei loader understands this GGUF
+profile. The rest of llama.cpp is unchanged.
+
+- 36 layers, 815 tensors. The 26 hybrid blocks use recurrent state and a
+  128-token sliding window. The global layer and the 9 MoBA layers use causal
+  attention within a single 4,096-token chunk. Longer contexts are rejected.
+- One sequence, one token per step, greedy decoding. Each call starts fresh.
+  No GPU, NPU, batching, multi-chunk routing or conversation history.
+- The APK runs locally with no network permission. It targets ARM64 with
+  dot product instructions, Android API 28+, and four CPU threads. It allows
+  up to 1,024 prompt tokens including chat controls and 512 generated tokens
+  including reasoning. There may be no final answer before the limit.
 
 ## Build and test on Linux
 
-From this directory, with CMake, a C++17 compiler, Python 3 and NumPy:
+Run from this directory. Use CMake, a C++17 compiler, Python 3.11+, NumPy
+and the Python tokenizers package (for ask.py). Allow at least 1 GiB free
+RAM for the FP32 block fixture and substantially more for full generation.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CPU=ON -DGGML_BACKEND_DL=OFF
-cmake --build build --target shinkei-check shinkei-fixture -j 4
+cmake --build build -j 4
 (cd build && ctest --output-on-failure)
 python3 check-hybrid.py build/shinkei-fixture --extended
 ```
 
-The Python test is registered with CTest when NumPy is available during
-configuration on a native Unix host. The fixture allocates full-size FP32
-matrices, so allow at least 1 GiB of free RAM. The C++ tests were built
-directly with GCC 14.2 against this checkout. CMake and Android remain untested.
+## Convert and run
+
+Set MODEL to your local copy of
+[SpikingBrain-2.0-think](https://www.modelscope.cn/models/Panyuqi/SpikingBrain-2.0-think).
+Use the 11 original pytorch_model-00001.bin through pytorch_model-00011.bin
+files, pytorch_model.bin.index.json, config.json and tokenizer.json matching
+[the pinned checksums](think-sha256.json). The converter checks each file
+before reading its tensors. It parses the expected archive metadata without
+executing pickle constructors. Use trusted weights and a locally built GGML.
+Allow about 16 GB for inputs and output together. Choose a new output file.
+
+```sh
+cmake -S . -B shared -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build shared --target ggml-base -j 4
+python3 check-hybrid.py build/shinkei-fixture --shard "$MODEL/pytorch_model-00002.bin"
+python3 convert-think.py "$MODEL" shared/ggml/src/libggml-base.so think.gguf
+python3 ask.py build/shinkei-decode think.gguf "$MODEL/tokenizer.json" 'Quanto fa 2+2? Rispondi solo col numero.'
+```
+
+The converter keeps small gates and vectors in FP32, uses Q8_0 for low-rank
+or unaligned matrices, Q6_K for embeddings, output head, V and down
+projections, and Q4_K for the remaining matrices. The GGUF contains weights
+and a profile identifier. The tokenizer stays separate. The CLI accepts
+space-separated token IDs on stdin and writes one generated ID per line.
+The wrapper prints the final answer only. Timings on stderr count prompt
+processing and generation together.
+
+The test model occupies 3,704,732,672 bytes. Its SHA-256 is
+`f140b20da582b2fe2ec72a29e54df7143885113a361cbe4e5eccccecf5c1e0d5`.
+Quantization can differ across builds. Package your own APK with your own
+digest if rebuilding. Model files and signing credentials stay outside Git.
+
+## Android test build
+
+Use a Linux x86-64 host with Ninja, NDK r27c, Android SDK platform 35,
+build-tools 35.0.0, JDK 17+, Python 3.11+ and zip. Export ANDROID_HOME and
+ANDROID_NDK_HOME. Set KEYSTORE to a local signing keystore and PASS_FILE to
+a private password file for that keystore and key. The optional ECJ_JAR
+variable selects Eclipse's Java compiler. The script embeds the vocabulary,
+license notices, model length and SHA-256. It does not embed the weights.
+
+```sh
+cmake -S . -B android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+  -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF \
+  -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod
+cmake --build android --target shinkei -j 4
+bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
+```
+
+Select a local, seekable GGUF or select all seven parts together in Android's
+file picker. The app sorts the parts by suffix and checks SHA-256 before
+publishing the joined file in private storage. Keep about 8 GB of free storage
+before downloading. After a successful import the parts may be deleted.
+Uninstalling the app deletes its private copy. For a single GGUF keep the
+selected file in place. To test the import path on Linux with fresh filenames:
+
+```sh
+split -b 505M -d -a 2 --numeric-suffixes=1 think.gguf think.gguf.part
+mkdir -p build/test-java
+javac -d build/test-java mobile/Parts.java mobile/tests/CheckParts.java
+java -cp build/test-java it.kasumi.shinkei.CheckParts build/joined.gguf \
+  "$(sha256sum think.gguf | cut -d' ' -f1)" think.gguf.part0?
+cmp think.gguf build/joined.gguf
+```
+
+### Verification
+
+Linux x86-64 passed both CTest checks. Using all 27 BF16 tensors of layer 4
+expanded to FP32, six synthetic inputs including a reset agreed with NumPy
+FP64 to maximum absolute error 3.363e-6 and RMSE 2.748e-7. The full quantized
+decoder returned “4” for the example above. A Linux JVM using the Java
+tokenizer and JNI entry point on the reassembled model returned “Paris” for
+a question about France. The tokenizer matched 15 short multilingual samples.
+The ARM64 library was cross-compiled and the APK signature checked. Android
+device execution, thermal behavior, peak RAM and full-model agreement with
+the original BF16 backend remain unverified. See [notices](mobile/NOTICE.txt).
 
 ## Hybrid block
 
 `hybrid.cpp` follows BICLab's [hybrid attention](https://github.com/BICLab/SpikingBrain2.0/blob/02561132682c2a66925bb0df9f6a1d3f9e816723/spb2/sse_swa.py#L1087-L1222)
 and [decoder block](https://github.com/BICLab/SpikingBrain2.0/blob/02561132682c2a66925bb0df9f6a1d3f9e816723/spb2/modeling_sse_swa_moba.py#L139-L196).
 The target configuration has 26 hybrid blocks, 9 MoBA blocks and one global
-attention block. Only the hybrid type is implemented here.
+attention block. The following notes cover the hybrid type.
 
 1. Use a persistent tensor context for weights, input, recurrent state and
    `new_cache`. Pass a resolver for layer-relative tensor names to
@@ -77,7 +161,7 @@ writeback. The tolerance is 2e-6 absolute plus 2e-5 relative. Inputs include
 zero vectors, small vectors, identity updates, extreme logits and changing routes.
 
 On Linux x86-64, GCC 14.2 direct builds with and without OpenMP passed at
-1 and 4 threads. The CMake entry point and Android build remain unverified.
+1 and 4 threads. Native CMake tests also passed.
 The small graph used about 12.2 MiB of GGML scratch in these tests, separate
 from the 10 MiB of persistent state per layer. This is not a full-model peak.
 
@@ -113,8 +197,8 @@ c++ -std=c++17 -O3 sse.cpp bench.cpp -o /tmp/shinkei-bench
 The check compares 16 synthetic steps of the FP32 kernel against FP64 NumPy
 matrix operations, including changing routes, repeated visits, zero inputs,
 tiny vectors, identity updates and extreme logits. Inactive states must remain
-unchanged. This is a math check only. Comparison against real BICLab tensors
-and the original BF16/Triton implementation remains open.
+unchanged. This is a math check only. The trained-layer test above covers one layer. Comparison with the original
+BF16/Triton runtime remains open.
 
 ## Run the isolated benchmark on Android arm64
 
@@ -146,16 +230,15 @@ and [the recurrent kernel](https://github.com/BICLab/SpikingBrain2.0/blob/025611
 
 For [rsft_config.json](https://github.com/BICLab/SpikingBrain2.0/blob/02561132682c2a66925bb0df9f6a1d3f9e816723/spb2/configs/rsft_config.json),
 one sequence uses 26 × 5 × 32 × 128 × 128 FP32 elements = 260 MiB.
-Assuming 16-bit KV, 8 KV heads of width 128, 10 layers retaining all tokens and
-26 retaining 128 tokens each, KV storage is 4096 × (10T + 26 min(T,128)) bytes.
+The current FP32 KV cache uses 8192 × (10C + 26 × 128) bytes, where
+C is the allocated context capacity. The app allocates at least 128 slots
+and at most 1,536. The CLI allows up to 4,096.
 
-| Tokens | Recurrent | KV | Combined |
+| Capacity | Recurrent | KV | Combined |
 |---:|---:|---:|---:|
-| 2048 | 260 MiB | 93 MiB | 353 MiB |
-| 4096 | 260 MiB | 173 MiB | 433 MiB |
-| 8192 | 260 MiB | 333 MiB | 593 MiB |
+| 1,536 | 260 MiB | 146 MiB | 406 MiB |
+| 2,048 | 260 MiB | 186 MiB | 446 MiB |
+| 4,096 | 260 MiB | 346 MiB | 606 MiB |
 
-These figures exclude weights, allocator overhead, scratch buffers and OS use.
-The table assumes a future 16-bit KV implementation. The current FP32 hybrid
-test uses twice the window KV bytes. Next, check tensor names and outputs
-against a real checkpoint before quantizing the block.
+These figures exclude mapped weights, masks, allocator overhead, scratch
+buffers, tokenizer, application and OS memory.

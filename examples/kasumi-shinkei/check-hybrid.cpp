@@ -3,6 +3,7 @@
 #include "ggml-cpu.h"
 #include "ggml-alloc.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -66,7 +67,7 @@ void write_output(tensor * t) {
     }
 }
 
-int run(bool full, int threads, bool extended) {
+int run(bool full, int threads, bool extended, bool real) {
     using arena = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
     arena persist(ggml_init({1u << 20, nullptr, true}), ggml_free);
     arena graph_ctx(ggml_init({2u << 20, nullptr, true}), ggml_free);
@@ -109,8 +110,11 @@ int run(bool full, int threads, bool extended) {
     if (!buffer || !scratch || !ggml_gallocr_alloc_graph(scratch.get(), graph)) {
         return 1;
     }
+    std::sort(f.weights.begin(), f.weights.end(), [](const tensor * a, const tensor * b) {
+        return std::strcmp(ggml_get_name(a), ggml_get_name(b)) < 0;
+    });
     for (auto * w : f.weights) {
-        init_weight(w);
+        if (real) { read_input(w); } else { init_weight(w); }
     }
     auto plan = ggml_graph_plan(graph, threads, nullptr);
     std::vector<uint8_t> work(plan.work_size);
@@ -141,12 +145,12 @@ int run(bool full, int threads, bool extended) {
 
 int main(int argc, char ** argv) {
     if (argc != 3 || (std::strcmp(argv[1], "window") && std::strcmp(argv[1], "block") &&
-                      std::strcmp(argv[1], "extended")) ||
+                      std::strcmp(argv[1], "extended") && std::strcmp(argv[1], "real")) ||
         (std::strcmp(argv[2], "1") && std::strcmp(argv[2], "4"))) {
-        std::fprintf(stderr, "Usage: shinkei-fixture window|block|extended 1|4 < inputs > outputs\n");
+        std::fprintf(stderr, "Usage: shinkei-fixture window|block|extended|real 1|4 < inputs > outputs\n");
         return 1;
     }
     ggml_cpu_init();
     return run(std::strcmp(argv[1], "window") != 0, std::atoi(argv[2]),
-               std::strcmp(argv[1], "extended") == 0);
+               std::strcmp(argv[1], "extended") == 0, std::strcmp(argv[1], "real") == 0);
 }

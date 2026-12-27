@@ -1,0 +1,18 @@
+{
+  "config.json": "9083ec269429e7b610afa08f65292a374af9cd1810974688d7d54a85323aac68",
+  "generation_config.json": "bb52bfdd308deaea4ec800bf0165e75770b0a4e5c105963bee1b0398f4043d3e",
+  "pytorch_model-00001.bin": "58d6193f33b44733c75154ebf3785088ea5fb371355289121d3b584cc0e2d2c7",
+  "pytorch_model-00002.bin": "beb764bf1ff0f3410a09486785890188c2353a874927bc109e6d7d8403a57698",
+  "pytorch_model-00003.bin": "2ec678b130fd90fac14f1819914f08627f3dd44b565e63e330752c2f0c1d682e",
+  "pytorch_model-00004.bin": "7d728347858842ad470112712f54cfdfda4763035b69a9862757fd1a7d0d3a23",
+  "pytorch_model-00005.bin": "83bc0e168f1e9573b6b11e75e6534c8c244e0c2641d5c8e20b3834e0c965ae5d",
+  "pytorch_model-00006.bin": "4228923aa8b73af6c9d42d8b6686e1f81178fb76fb434597db5efcb270c924ba",
+  "pytorch_model-00007.bin": "3da1d5847f981bd8e37a40eaf80b1b53d20ad94fe87b6f956ffffdba0a4d7772",
+  "pytorch_model-00008.bin": "d1490680d1f97a92b91020ba7a63f1e005e7635b87ac92de72a854af165d4ed7",
+  "pytorch_model-00009.bin": "82705e0c460a8309131859d8e796c743c76253072ed646254fb3a1f978c608ce",
+  "pytorch_model-00010.bin": "0ff740d5b2ade90409fed5a418454909100cb19b3e2ca199dae6df2c5f77ddac",
+  "pytorch_model-00011.bin": "cca4ccc43f051b3383d36e1d4d7b0b34d7393da1daca6d3399a0027a01dbba8b",
+  "pytorch_model.bin.index.json": "245a00a393dd595078ae47cbc469dfdc6cceab87d95461f588f78e7d3d9f10b2",
+  "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+  "tokenizer_config.json": "dd8e7cc3cda70d6fccfd026e1bcbc67e0a9d89b5bcb7d6cdbd82396f9c3d39da"
+}

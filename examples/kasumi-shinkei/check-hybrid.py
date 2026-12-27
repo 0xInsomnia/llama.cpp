@@ -1,6 +1,8 @@
 """Compare the GGML window and hybrid block against FP64 NumPy equations."""
 from pathlib import Path
 import subprocess
+import runpy
+import tempfile
 import sys
 import numpy as np
 from check import reference
@@ -38,12 +40,19 @@ def seed(name):
     return sum(i * ord(c) for i, c in enumerate(name, 1))
 
 
+trained = {}
+
+
 def weight(name, n):
+    if trained:
+        return trained[name].astype(np.float64).reshape(n)
     base = {"attn.A_log": -1, "attn.dt_bias": -2}.get(name, 1)
     return base + ((seed(name) + 17 * np.arange(n)) % 31 - 15) / 64.
 
 
 def linear(name, x, rows):
+    if trained:
+        return trained[name + ".weight"].astype(np.float64).reshape(rows, x.size) @ x.ravel()
     # Evaluate only the three nonzero coefficients in each dense fixture row.
     j = np.arange(rows)[:, None]
     a = np.arange(3)
@@ -132,8 +141,34 @@ def check(exe, mode):
                 np.testing.assert_allclose(got[t], want[t], atol=2e-6, rtol=2e-6)
 
 
+def check_trained(exe, shard):
+    reader = runpy.run_path(str(Path(__file__).with_name("convert-think.py")))
+    prefix = "model.layers.4."
+    for name, shape, stream in reader["tensors"](shard):
+        if name.startswith(prefix):
+            bits = np.frombuffer(stream.read(), dtype="<u2").astype(np.uint32)
+            trained[name[len(prefix):]] = (bits << 16).view(np.float32).reshape(shape)
+    if len(trained) != 27:
+        raise ValueError("Expected 27 tensors for hybrid layer 4 in shard 2")
+    inputs, want = fixtures("block")
+    with tempfile.TemporaryFile() as f:
+        for name in sorted(trained):
+            trained[name].tofile(f)
+        inputs.tofile(f)
+        f.seek(0)
+        raw = subprocess.run([exe, "real", "4"], stdin=f, stdout=subprocess.PIPE, check=True).stdout
+    got = np.frombuffer(raw, dtype=np.float32).reshape(want.shape)
+    errors = np.abs(got - want)
+    print(f"layer 4 BF16 weights expanded to FP32, max_abs={errors.max():.4g} "
+          f"rmse={np.sqrt(np.mean(errors**2)):.4g}", flush=True)
+    np.testing.assert_allclose(got, want, atol=5e-5, rtol=5e-5)
+    np.testing.assert_allclose(got[-1], got[0], atol=1e-6, rtol=1e-6)
+
+
 if __name__ == "__main__":
     runner = str(Path(sys.argv[1]).resolve())
     check(runner, "window")
     check(runner, "extended" if "--extended" in sys.argv[2:] else "block")
+    if "--shard" in sys.argv:
+        check_trained(runner, Path(sys.argv[sys.argv.index("--shard") + 1]))
     print("PASS")

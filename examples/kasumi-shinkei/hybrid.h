@@ -10,16 +10,16 @@ constexpr int dim = 128, heads = 32, kv_heads = 8, window = 128;
 constexpr int width = 2560, intermediate = 9728;
 
 struct window_cache {
-    ggml_tensor * keys;    // [dim*kv_heads, window], RoPE already applied
-    ggml_tensor * values;  // [dim*kv_heads, window]
+    ggml_tensor * keys;    // [dim*kv_heads, capacity], RoPE already applied
+    ggml_tensor * values;  // [dim*kv_heads, capacity]
     ggml_tensor * pos;     // I32 absolute position
     ggml_tensor * slot;    // I32 circular write index
-    ggml_tensor * mask;    // [window] additive padding mask
+    ggml_tensor * mask;    // [capacity] additive padding mask
 };
 
 // Allocate in persistent storage. Reset before use, then call prepare_token
 // with consecutive zero-based positions before each graph execution.
-window_cache new_cache(ggml_context * ctx);
+window_cache new_cache(ggml_context * ctx, int capacity = window);
 void reset_cache(const window_cache & cache);
 void prepare_token(const window_cache & cache, int32_t position);
 
@@ -30,7 +30,7 @@ ggml_tensor * build_window(ggml_context * ctx, const window_cache & cache,
                            ggml_tensor * q_norm, ggml_tensor * k_norm);
 
 // Checkpoint names relative to one hybrid layer. Matrix shapes use GGML
-// order [input,output]. The resolver must return contiguous FP32 tensors.
+// order [input,output]. The resolver must return contiguous tensors. Vectors are FP32.
 using resolve_weight = ggml_tensor * (*)(void *, const char *, int, int);
 struct block_result {
     ggml_tensor * output;           // [width] after second residual
@@ -42,4 +42,8 @@ struct block_result {
 block_result build_hybrid(ggml_context * ctx, ggml_tensor * hidden,
                           ggml_tensor * recurrent, const window_cache & cache,
                           resolve_weight resolve, void * user);
+// Single-token causal attention used by the global layer and by MoBA
+// when the entire sequence fits inside one 4096-token chunk.
+ggml_tensor * build_dense(ggml_context * ctx, ggml_tensor * hidden,
+                           const window_cache & cache, resolve_weight resolve, void * user);
 } // namespace shinkei

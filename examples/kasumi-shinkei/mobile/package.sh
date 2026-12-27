@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Package the ARM64 CPU library and tokenizer for local testing on Android.
+set -euo pipefail
+if [ "$#" -ne 4 ]; then
+    echo "Usage: bash package.sh libshinkei.so tokenizer.json think.gguf output.apk" >&2
+    exit 2
+fi
+src=$(cd "$(dirname "$0")" && pwd)
+jar=${ANDROID_JAR:-"$ANDROID_HOME/platforms/android-35/android.jar"}
+export PATH="${BUILD_TOOLS:-$ANDROID_HOME/build-tools/35.0.0}:$PATH"
+strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work"/{classes,dex,assets,lib/arm64-v8a}
+if [[ -n ${ECJ_JAR:-} ]]; then
+    java -jar "$ECJ_JAR" -proc:none -8 -warn:none -classpath "$jar" -d "$work/classes" "$src"/*.java
+else
+    javac --release 8 -encoding UTF-8 -classpath "$jar" -d "$work/classes" "$src"/*.java
+fi
+d8 --min-api 28 --lib "$jar" --output "$work/dex" "$work"/classes/it/kasumi/shinkei/*.class
+python3 "$src/make-vocab.py" "$2" "$work/assets/vocab.bin"
+cp "$src/NOTICE.txt" "$src/Apache-2.0.txt" "$work/assets/"
+python3 - "$3" "$work/assets" <<'PY'
+from pathlib import Path
+import hashlib, struct, sys
+model, dest = map(Path, sys.argv[1:])
+with model.open("rb") as f:
+    digest = hashlib.file_digest(f, "sha256").hexdigest()
+(dest / "model.sha256").write_text(digest + "\n")
+(dest / "model.size").write_bytes(struct.pack(">Q", model.stat().st_size))
+PY
+"$strip" --strip-unneeded "$1" -o "$work/lib/arm64-v8a/libshinkei.so"
+aapt2 link -I "$jar" --manifest "$src/AndroidManifest.xml" -A "$work/assets" -o "$work/unsigned.apk"
+(cd "$work" && zip -q unsigned.apk lib/arm64-v8a/libshinkei.so && cd dex && zip -q ../unsigned.apk classes.dex)
+zipalign -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
+apksigner sign --ks "${KEYSTORE:?Set KEYSTORE}" --ks-pass "file:${PASS_FILE:?Set PASS_FILE}" --out "$4" "$work/aligned.apk"
+apksigner verify --verbose "$4"
