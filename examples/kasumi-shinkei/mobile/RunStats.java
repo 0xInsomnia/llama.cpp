@@ -10,7 +10,7 @@ final class RunStats {
     private final IntSupplier thermal;
     private final long[] before;
     private final StringBuilder trace=new StringBuilder();
-    private int active,intervals,steps,changes;
+    private int active,intervals,nextPoll=8,changes;
     private long anchor,last;
     private final boolean auto;
 
@@ -25,11 +25,13 @@ final class RunStats {
 
     String active() { return active+" thread"; }
 
-    void step(int id) {
+    void step(int id,int position) {
         if (!auto) return;
-        steps++;
         if (id<0) {
-            if (steps%8==0) decide(0);
+            if (position>=nextPoll) {
+                nextPoll=position+8;
+                decide(0);
+            }
             return;
         }
         long now=System.nanoTime(); last=now;
@@ -63,7 +65,11 @@ final class RunStats {
         String rss=before[5]<0 || end[5]<0 ? "n.d." :
             (before[5]/1024)+" → "+(end[5]/1024)+" MiB";
         String gpu=end[4]>0 ? " · "+end[4]+"/"+end[3]+" proiezioni GPU" : "";
+        String cpu=before[7]<0 || end[7]<before[7] ? "n.d." :
+            Timing.seconds((end[7]-before[7])*1000L);
         String report="Thread "+trace+" · "+engine.backend()+gpu+
+            "\n"+engine.placement()+" · Tempo CPU "+cpu+
+            "\nLettura a blocchi · "+end[6]+" token"+
             "\nGGUF in RAM · "+rss+"\nLetture app "+reads+
             " · Fault maggiori "+delta(before[0],end[0]);
         // Short answers contribute a sample only for the next turn.

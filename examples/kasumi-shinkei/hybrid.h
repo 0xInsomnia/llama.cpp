@@ -5,7 +5,7 @@
 
 namespace shinkei {
 
-// SpikingBrain 2.0 rsft_config, one sequence, one token per invocation.
+// SpikingBrain 2.0 rsft_config, one sequence, one output token or a causal prompt block.
 constexpr int dim = 128, heads = 32, kv_heads = 8, window = 128;
 constexpr int width = 2560, intermediate = 9728;
 
@@ -46,4 +46,11 @@ block_result build_hybrid(ggml_context * ctx, ggml_tensor * hidden,
 // when the entire sequence fits inside one 4096-token chunk.
 ggml_tensor * build_dense(ggml_context * ctx, ggml_tensor * hidden,
                            const window_cache & cache, resolve_weight resolve, void * user);
+// One cache view per column, with distinct positions/masks but shared K/V.
+// Expand the writes in causal order. Independent projections use all columns.
+block_result hybrid_batch(ggml_context * ctx, ggml_cgraph * graph, ggml_tensor * hidden,
+                          ggml_tensor * recurrent, const window_cache * caches,
+                          resolve_weight resolve, void * user);
+ggml_tensor * dense_batch(ggml_context * ctx, ggml_cgraph * graph, ggml_tensor * hidden,
+                          const window_cache * caches, resolve_weight resolve, void * user);
 } // namespace shinkei

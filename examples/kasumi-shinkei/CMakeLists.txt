@@ -20,6 +20,9 @@ add_test(NAME shinkei-ggml-parity COMMAND shinkei-check)
 
 # Host-only fixture uses binary pipes and materializes a full FP32 layer.
 if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(shinkei-placement check-placement.cpp)
+    target_compile_features(shinkei-placement PRIVATE cxx_std_17)
+    add_test(NAME shinkei-placement COMMAND shinkei-placement)
     add_executable(shinkei-fixture check-hybrid.cpp)
     target_link_libraries(shinkei-fixture PRIVATE shinkei-ggml)
     find_package(Python3 QUIET COMPONENTS Interpreter)

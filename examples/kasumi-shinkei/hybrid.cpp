@@ -44,6 +44,31 @@ struct projections {
         return ggml_add(ctx, residual, ff);
     }
 };
+// Slice a single contiguous column without copying it. GGML stores each
+// column in consecutive memory, including the two packed SSE paths.
+ggml_tensor * column(ggml_context * ctx, ggml_tensor * x, int i, int d, int h=1, int z=1) {
+    GGML_ASSERT(x->ne[0]==d*h*z && ggml_is_contiguous(x) && i<x->ne[1]);
+    return ggml_view_3d(ctx, x, d, h, z, d*sizeof(float), d*h*sizeof(float), i*x->nb[1]);
+}
+
+ggml_tensor * append(ggml_context * ctx, ggml_tensor * prev, ggml_tensor * y) {
+    auto * row=ggml_reshape_2d(ctx, y, N, 1);
+    return prev ? ggml_concat(ctx, prev, row, 1) : row;
+}
+
+ggml_tensor * windows(ggml_context * ctx, ggml_cgraph * graph, const window_cache * caches,
+                      ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
+                      ggml_tensor * q_norm, ggml_tensor * k_norm) {
+    ggml_tensor * result=nullptr;
+    for (int i=0;i<q->ne[1];i++) {
+        auto * y=build_window(ctx, caches[i], column(ctx,q,i,dim,heads),
+                             column(ctx,k,i,dim,kv_heads), column(ctx,v,i,dim,kv_heads), q_norm, k_norm);
+        // Consume this window before the next token can overwrite a ring slot.
+        if (graph) ggml_build_forward_expand(graph,y);
+        result=append(ctx,result,y);
+    }
+    return result;
+}
 } // namespace
 
 window_cache new_cache(ggml_context * ctx, int capacity) {
@@ -108,12 +133,14 @@ ggml_tensor * build_window(ggml_context * ctx, const window_cache & c,
     return ggml_reshape_2d(ctx, ggml_mul_mat(ctx, values, prob), dim, heads);
 }
 
-block_result build_hybrid(ggml_context * ctx, ggml_tensor * hidden,
-                          ggml_tensor * recurrent, const window_cache & cache,
+block_result hybrid_batch(ggml_context * ctx, ggml_cgraph * graph, ggml_tensor * hidden,
+                          ggml_tensor * recurrent, const window_cache * caches,
                           resolve_weight resolve, void * user) {
-    require(hidden, width);
+    const int count=int(hidden->ne[1]);
+    require(hidden, width, count);
+    GGML_ASSERT(count==1 || graph);
     GGML_ASSERT(resolve);
-    GGML_ASSERT(cache.mask->ne[0] == window);
+    GGML_ASSERT(caches[0].mask->ne[0] == window);
     projections proj{ctx, resolve, user};
     auto weight = [&](const char * name, int n) { return proj.weight(name, n); };
     auto linear = [&](const char * name, ggml_tensor * x, int out) { return proj.linear(name, x, out); };
@@ -121,48 +148,65 @@ block_result build_hybrid(ggml_context * ctx, ggml_tensor * hidden,
     auto pair = [&](const char * base, const char * down, const char * up) {
         auto * shared = linear(base, x, N);
         auto * routed = ggml_add(ctx, shared, linear(up, linear(down, x, dim), N));
-        auto * both = ggml_concat(ctx, shared, routed, 1);
-        return ggml_reshape_3d(ctx, ggml_silu(ctx, both), dim, heads, 2);
+        return ggml_silu(ctx, ggml_concat(ctx, shared, routed, 0));
     };
     auto * q = pair("attn.sse_q_proj.weight", "attn.lora_q_proj.0.weight", "attn.lora_q_proj.1.weight");
     auto * k = pair("attn.sse_k_proj.weight", "attn.lora_k_proj.0.weight", "attn.lora_k_proj.1.weight");
     auto * v = ggml_silu(ctx, linear("attn.sse_v_proj.weight", x, N));
     auto * dt = ggml_add(ctx, linear("attn.sse_a_proj.weight", x, 2*heads), weight("attn.dt_bias", 2*heads));
     auto * decay = ggml_neg(ctx, ggml_exp(ctx, weight("attn.A_log", 2*heads)));
-    auto * g = ggml_mul(ctx, decay, ggml_softplus(ctx, dt));
+    auto * g = ggml_mul(ctx, ggml_softplus(ctx, dt), decay);
     auto * beta = ggml_sigmoid(ctx, linear("attn.sse_b_proj.weight", x, 2*heads));
     auto * logits = linear("attn.sse_e_proj.weight", x, 4);
-    auto sse = build_step(ctx, {q, k, ggml_reshape_2d(ctx, v, dim, heads),
-        ggml_reshape_2d(ctx, g, heads, 2), ggml_reshape_2d(ctx, beta, heads, 2), logits, recurrent});
-    auto * memory = rms(ctx, sse.output, weight("attn.sse_o_norm.weight", dim));
-
-    auto project = [&](const char * name, int h) {
-        return ggml_reshape_2d(ctx, linear(name, x, dim*h), dim, h);
-    };
-    auto * local = build_window(ctx, cache, project("attn.swa_q_proj.weight", heads),
-        project("attn.swa_k_proj.weight", kv_heads), project("attn.swa_v_proj.weight", kv_heads),
+    ggml_tensor * sequence=nullptr;
+    for (int i=0;i<count;i++) {
+        auto sse=build_step(ctx, {column(ctx,q,i,dim,heads,2), column(ctx,k,i,dim,heads,2),
+            column(ctx,v,i,dim,heads), column(ctx,g,i,heads,2), column(ctx,beta,i,heads,2),
+            column(ctx,logits,i,4), recurrent});
+        recurrent=sse.updated;
+        if (graph) {
+            ggml_build_forward_expand(graph,recurrent);
+            ggml_build_forward_expand(graph,sse.output);
+        }
+        sequence=append(ctx,sequence,sse.output);
+    }
+    auto * memory = rms(ctx, ggml_reshape_2d(ctx,sequence,dim,heads*count),
+                        weight("attn.sse_o_norm.weight", dim));
+    auto * local = windows(ctx, graph, caches, linear("attn.swa_q_proj.weight", x, N),
+        linear("attn.swa_k_proj.weight", x, KV), linear("attn.swa_v_proj.weight", x, KV),
         weight("attn.swa_q_norm.weight", dim), weight("attn.swa_k_norm.weight", dim));
+    local=ggml_reshape_2d(ctx,local,dim,heads*count);
     auto merge = [&](ggml_tensor * y, const char * proj, const char * norm) {
-        return rms(ctx, linear(proj, ggml_reshape_1d(ctx, y, N), width), weight(norm, width));
+        return rms(ctx, linear(proj, ggml_reshape_2d(ctx, y, N, count), width), weight(norm, width));
     };
     auto * a = merge(memory, "attn.sse_o_proj.weight", "attn.sse_merge_norm.weight");
     auto * b = merge(local, "attn.swa_o_proj.weight", "attn.swa_merge_norm.weight");
     auto * attention = ggml_scale(ctx, ggml_add(ctx, a, b), 0.5f);
-    return {proj.finish(hidden, attention), sse.updated, attention, local};
+    return {proj.finish(hidden, attention), recurrent, attention, local};
+}
+
+ggml_tensor * dense_batch(ggml_context * ctx, ggml_cgraph * graph, ggml_tensor * hidden, const window_cache * caches,
+                           resolve_weight resolve, void * user) {
+    const int count=int(hidden->ne[1]);
+    require(hidden, width, count);
+    GGML_ASSERT(count==1 || graph);
+    projections proj{ctx, resolve, user};
+    auto * x = rms(ctx, hidden, proj.weight("attn_norm.weight", width));
+    auto * local = windows(ctx, graph, caches, proj.linear("attn.q_proj.weight", x, N),
+        proj.linear("attn.k_proj.weight", x, KV), proj.linear("attn.v_proj.weight", x, KV),
+        proj.weight("attn.q_norm.weight", dim), proj.weight("attn.k_norm.weight", dim));
+    auto * attention = proj.linear("attn.o_proj.weight", local, width);
+    return proj.finish(hidden, attention);
+}
+
+block_result build_hybrid(ggml_context * ctx, ggml_tensor * hidden,
+                          ggml_tensor * recurrent, const window_cache & cache,
+                          resolve_weight resolve, void * user) {
+    return hybrid_batch(ctx,nullptr,hidden,recurrent,&cache,resolve,user);
 }
 
 ggml_tensor * build_dense(ggml_context * ctx, ggml_tensor * hidden, const window_cache & cache,
                            resolve_weight resolve, void * user) {
-    require(hidden, width);
-    projections proj{ctx, resolve, user};
-    auto * x = rms(ctx, hidden, proj.weight("attn_norm.weight", width));
-    auto project = [&](const char * name, int h) {
-        return ggml_reshape_2d(ctx, proj.linear(name, x, dim*h), dim, h);
-    };
-    auto * local = build_window(ctx, cache, project("attn.q_proj.weight", heads),
-        project("attn.k_proj.weight", kv_heads), project("attn.v_proj.weight", kv_heads),
-        proj.weight("attn.q_norm.weight", dim), proj.weight("attn.k_norm.weight", dim));
-    auto * attention = proj.linear("attn.o_proj.weight", ggml_reshape_1d(ctx, local, N), width);
-    return proj.finish(hidden, attention);
+    return dense_batch(ctx,nullptr,hidden,&cache,resolve,user);
 }
 } // namespace shinkei

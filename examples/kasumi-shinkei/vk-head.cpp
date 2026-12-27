@@ -12,7 +12,8 @@ namespace {
 #include "head-spv.h"
 constexpr uint32_t chunks=4, rows=151936/chunks, row_bytes=2100;
 constexpr size_t chunk_bytes=rows*row_bytes;
-constexpr size_t input_bytes=2920, output_bytes=151936*sizeof(float);
+constexpr uint32_t vocab=151936,tiles=(vocab+255)/256;
+constexpr size_t input_bytes=2920, output_bytes=vocab*sizeof(float)+(tiles+1)*sizeof(uint32_t);
 void check(VkResult r) {
     if (r!=VK_SUCCESS) throw std::runtime_error("Vulkan non disponibile o memoria insufficiente");
 }
@@ -182,7 +183,17 @@ struct vk_head::data {
             vkCmdDispatch(cmd,rows,1,1);
         }
         VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        // The last descriptor set still binds the shared output. Neither
+        // reduction reads weights. Synchronize on the queue, not the host.
+        for (uint32_t mode:{vocab,vocab+1}) {
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0,1,&barrier,0,nullptr,0,nullptr);
+            vkCmdPushConstants(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,4,&mode);
+            vkCmdDispatch(cmd,mode==vocab ? tiles : 1,1,1);
+        }
+        barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                              0,1,&barrier,0,nullptr,0,nullptr);
         check(vkEndCommandBuffer(cmd));
@@ -200,7 +211,7 @@ vk_head::vk_head(const void * q6,size_t bytes):state(new data) {
 
 vk_head::~vk_head()=default;
 
-const float * vk_head::compute(const float * hidden) {
+const float * vk_head::compute(const float * hidden,int & token) {
     auto & s=*state;
     ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float(hidden,s.input.ptr,2560);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -208,6 +219,10 @@ const float * vk_head::compute(const float * hidden) {
     check(vkResetFences(s.device,1,&s.fence));
     check(vkQueueSubmit(s.queue,1,&si,s.fence));
     check(vkWaitForFences(s.device,1,&s.fence,VK_TRUE,UINT64_MAX));
+    uint32_t selected;
+    std::memcpy(&selected,static_cast<const uint8_t *>(s.output.ptr)+output_bytes-sizeof(selected),sizeof(selected));
+    if (selected>=vocab) throw std::runtime_error("Selezione Vulkan non valida");
+    token=int(selected);
     return static_cast<const float *>(s.output.ptr);
 }
 }

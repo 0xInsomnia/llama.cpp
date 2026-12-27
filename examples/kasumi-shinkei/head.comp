@@ -4,7 +4,13 @@
 layout(local_size_x=64) in;
 layout(std430,binding=0) readonly buffer Weights { uint w[]; };
 layout(std430,binding=1) readonly buffer Input { uint x[]; };
-layout(std430,binding=2) writeonly buffer Logits { float result[]; };
+// Projection, tile reduction and final greedy selection share one submission.
+const uint vocab=151936u, tiles=(vocab+255u)/256u;
+layout(std430,binding=2) buffer Logits {
+    float result[vocab];
+    uint best[tiles];
+    uint selected;
+};
 layout(push_constant) uniform Chunk { uint base; };
 shared float partial[64];
 
@@ -12,9 +18,47 @@ uint weightByte(uint off) { return bitfieldExtract(w[off>>2],int(off&3u)*8,8); }
 int activation(uint off) { return bitfieldExtract(int(x[off>>2]),int(off&3u)*8,8); }
 int scale(uint off) { return bitfieldExtract(int(w[off>>2]),int(off&3u)*8,8); }
 
+// Lower token ID wins an exact tie. Carry any nonfinite value all the way
+// through the reduction as an invalid ID to request CPU fallback.
+shared uint ids[64];
+uint better(uint a, uint b) {
+    if (a>=vocab || b>=vocab) return vocab;
+    float x0=result[a], x1=result[b];
+    if (isnan(x0) || isinf(x0) || isnan(x1) || isinf(x1)) return vocab;
+    if (x0==x1) return min(a,b);
+    return x0>x1 ? a : b;
+}
+
+void reduceIds(uint lane, uint tile) {
+    bool finalPass=base>vocab;
+    uint begin=tile*256u+lane;
+    uint end=finalPass ? tiles : min(vocab,(tile+1u)*256u);
+    uint candidate=0u;
+    if (begin<end) {
+        candidate=finalPass ? best[begin] : begin;
+        for (uint j=begin+64u;j<end;j+=64u) {
+            uint other=finalPass ? best[j] : j;
+            candidate=better(candidate,other);
+        }
+    }
+    ids[lane]=candidate;
+    for (uint n=32u;n>0u;n>>=1u) {
+        barrier();
+        if (lane<n) ids[lane]=better(ids[lane],ids[lane+n]);
+    }
+    if (lane==0u) {
+        if (finalPass) selected=ids[0];
+        else best[tile]=ids[0];
+    }
+}
+
 void main() {
     uint lane=gl_LocalInvocationID.x;
     uint row=gl_WorkGroupID.x;
+    if (base>=vocab) {
+        reduceIds(lane,row);
+        return;
+    }
     uint halfBlock=lane/32u;
     uint col=lane%32u;
     float sum=0.0;

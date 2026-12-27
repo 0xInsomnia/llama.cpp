@@ -9,6 +9,6 @@ class vk_head {
 public:
     vk_head(const void * q6, size_t bytes);
     ~vk_head();
-    const float * compute(const float * hidden);
+    const float * compute(const float * hidden,int & token);
 };
 }

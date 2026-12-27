@@ -1,5 +1,7 @@
 // One-sequence SpikingBrain 2.0 Think decoder. POSIX mmap, no Python runtime.
 #include "hybrid.h"
+#include "placement.h"
+#include <atomic>
 #ifdef SHINKEI_VULKAN
 #include "vk-head.h"
 #endif
@@ -9,6 +11,7 @@
 #include "gguf.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -32,6 +35,7 @@ using namespace shinkei;
 using arena = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 constexpr int vocab = 151936;
 constexpr int layers = 36;
+constexpr int batch = 4;
 constexpr int dense[] = {0, 1, 2, 3, 6, 12, 17, 21, 24, 35};
 
 struct mapping {
@@ -86,6 +90,17 @@ struct weights {
                 throw std::runtime_error("Truncated tensor data");
             }
             t->data = static_cast<char *>(file.ptr) + base + off;
+#if defined(MADV_WILLNEED)
+            // Bound read-ahead to the first Q projection. No pinning or full scan.
+            if (std::strcmp(gguf_get_tensor_name(meta.get(),i),"model.layers.0.attn.q_proj.weight")==0) {
+                long page=sysconf(_SC_PAGESIZE);
+                if (page>0) {
+                    const size_t start=(base+off)/page*page;
+                    madvise(static_cast<char *>(file.ptr)+start,
+                            std::min<size_t>(base+off+ggml_nbytes(t)-start,16u<<20),MADV_WILLNEED);
+                }
+            }
+#endif
         }
     }
 
@@ -114,6 +129,16 @@ struct engine {
     arena persistent{ggml_init({2u<<20, nullptr, true}), ggml_free};
     arena scratch{ggml_init({24u<<20, nullptr, true}), ggml_free};
     ggml_cgraph * graph;
+    ggml_cgraph * prefill;
+    ggml_tensor * ids;
+    // Positions are identical across layers of a given attention type.
+    std::array<window_cache,batch> global{}, ring{};
+    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> multi{nullptr, ggml_gallocr_free};
+    ggml_cplan pre_plan{};
+    int batched=0;
+    bool prefer_fast=false;
+    std::string group;
+    std::atomic<bool> interrupted{false};
     ggml_tensor * id;
     ggml_tensor * logits;
     std::vector<window_cache> caches;
@@ -148,6 +173,12 @@ struct engine {
             model.prefix = "model.layers." + std::to_string(i) + ".";
             const bool full = std::binary_search(std::begin(dense), std::end(dense), i);
             caches.push_back(new_cache(p, full ? capacity : window));
+            // Each layer has its own KV storage but uses the same position.
+            auto & shared=full ? global[0] : ring[0];
+            if (!shared.mask) shared=caches.back();
+            caches.back().pos=shared.pos;
+            caches.back().slot=shared.slot;
+            caches.back().mask=shared.mask;
             if (full) {
                 x = build_dense(ctx, x, caches.back(), weights::lookup, &model);
             } else {
@@ -167,10 +198,45 @@ struct engine {
         ggml_build_forward_expand(graph, logits);
         if (model.matched != 815) { throw std::runtime_error("Unexpected weight count"); }
 
+        // The second graph shares the weights, state and KV storage. Only
+        // projections and pointwise ops are batched. The final prompt token
+        // still uses the normal decode graph and produces the first logits.
+        prefill=ggml_new_graph_custom(ctx,32768,false);
+        ids=ggml_new_tensor_1d(p,GGML_TYPE_I32,batch);
+        auto inputs=[&](int size) -> window_cache {
+            return {nullptr,nullptr,ggml_new_tensor_1d(p,GGML_TYPE_I32,1),
+                    ggml_new_tensor_1d(p,GGML_TYPE_I32,1),ggml_new_tensor_1d(p,GGML_TYPE_F32,size)};
+        };
+        for (int j=1;j<batch;j++) {
+            global[j]=inputs(capacity);
+            ring[j]=inputs(window);
+        }
+        model.matched=0;
+        auto * block=ggml_get_rows(ctx,model.get("model.embeddings.weight",width,vocab),ids);
+        size_t bank=0;
+        for (int i=0;i<layers;i++) {
+            model.prefix="model.layers."+std::to_string(i)+".";
+            bool full=std::binary_search(std::begin(dense),std::end(dense),i);
+            auto view=full ? global : ring;
+            for (auto & slot:view) {
+                slot.keys=caches[i].keys;
+                slot.values=caches[i].values;
+            }
+            if (full) {
+                block=dense_batch(ctx,prefill,block,view.data(),weights::lookup,&model);
+            } else {
+                block=hybrid_batch(ctx,prefill,block,states.at(bank++),view.data(),weights::lookup,&model).output;
+            }
+            ggml_build_forward_expand(prefill,block);
+        }
+        if (model.matched!=813 || bank!=states.size()) throw std::runtime_error("Invalid prefill graph");
+        model.matched+=2; // The norm and head belong to the single-token path.
         auto * buft = ggml_backend_cpu_buffer_type();
+        multi.reset(ggml_gallocr_new(buft));
         buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(p, buft));
         alloc.reset(ggml_gallocr_new(buft));
-        if (!buffer || !alloc || !ggml_gallocr_alloc_graph(alloc.get(), graph)) {
+        if (!buffer || !alloc || !multi || !ggml_gallocr_alloc_graph(alloc.get(), graph) ||
+            !ggml_gallocr_alloc_graph(multi.get(),prefill)) {
             throw std::runtime_error("CPU buffer allocation failed");
         }
         // Preserve the original allocation and all dependencies. The very
@@ -186,10 +252,6 @@ struct engine {
         auto * body=ggml_new_graph_custom(ctx,n,false);
         for (int i=0;i<n-1;i++) { ggml_graph_add_node(body,ggml_graph_node(graph,i)); }
         graph=body;
-        auto params = ggml_threadpool_params_default(threads);
-        pool.reset(ggml_threadpool_new(&params));
-        if (!pool) { throw std::runtime_error("Thread pool allocation failed"); }
-        prepare();
         if (vulkan) {
             backend="CPU · Vulkan non disponibile";
 #ifdef SHINKEI_VULKAN
@@ -207,7 +269,20 @@ struct engine {
         processed.reserve(capacity);
         std::fprintf(stderr, "layers=36 tensors=%d weights=%zu cache=%zu graph=%zu bytes\n",
                      model.matched, model.file.size, ggml_backend_buffer_get_size(buffer.get()),
-                     ggml_gallocr_get_buffer_size(alloc.get(), 0));
+                     ggml_gallocr_get_buffer_size(alloc.get(), 0)+ggml_gallocr_get_buffer_size(multi.get(),0));
+    }
+
+    void configure_pool(const std::string & selected) {
+        if (pool && group==selected) return;
+        // New workers inherit the calling worker's eligible set. A changed
+        // mask recreates just the pool, leaving both graphs and caches intact.
+        pool.reset();
+        auto params=ggml_threadpool_params_default(maximum);
+        params.poll=1; // Reduce busy waiting between requests and during GPU work.
+        pool.reset(ggml_threadpool_new(&params));
+        if (!pool) throw std::runtime_error("Thread pool allocation failed");
+        group=selected;
+        active=0;
     }
 
     void prepare() {
@@ -215,8 +290,15 @@ struct engine {
         if (requested<1 || requested>maximum) { throw std::runtime_error("Invalid CPU thread count"); }
         plan=ggml_graph_plan(graph,requested,pool.get());
         head_plan=ggml_graph_plan(head,requested,pool.get());
-        work.resize(std::max(plan.work_size,head_plan.work_size));
-        plan.work_data=head_plan.work_data=work.data();
+        pre_plan=ggml_graph_plan(prefill,requested,pool.get());
+        work.resize(std::max({plan.work_size,head_plan.work_size,pre_plan.work_size}));
+        plan.work_data=head_plan.work_data=pre_plan.work_data=work.data();
+        for (auto * job:{&plan,&pre_plan,&head_plan}) {
+            job->abort_callback=[](void * ptr) {
+                return static_cast<engine *>(ptr)->interrupted.load(std::memory_order_relaxed);
+            };
+            job->abort_callback_data=this;
+        }
         active=requested;
     }
 
@@ -226,40 +308,45 @@ struct engine {
         }
     }
 
-    const float * project() {
+    static int greedy(const float * scores) {
+        int next=0;
+        for (int j=0;j<vocab;j++) {
+            if (!std::isfinite(scores[j])) throw std::runtime_error("Non-finite logit");
+            if (scores[j]>scores[next]) next=j;
+        }
+        return next;
+    }
+
+    int project() {
         ++projections;
         auto * cpu=static_cast<float *>(logits->data);
 #ifdef SHINKEI_VULKAN
         if (gpu) {
-            // Validate every logit and the greedy token once per request.
-            // A failed GPU operation never repeats a recurrent state update.
-            bool validate=gpu_steps==0;
-            if (validate) { project_cpu(); }
+            const bool validate=gpu_steps==0;
+            if (validate) project_cpu();
             try {
-                auto * result=gpu->compute(static_cast<const float *>(features->data));
-                bool valid=true;
-                for (int j=0;j<vocab;j++) {
-                    if (!std::isfinite(result[j]) || (validate && std::abs(cpu[j]-result[j])>0.002f)) {
-                        valid=false;
-                        break;
+                int token=-1;
+                auto * result=gpu->compute(static_cast<const float *>(features->data),token);
+                if (validate) {
+                    for (int j=0;j<vocab;j++) {
+                        if (!std::isfinite(result[j]) || std::abs(cpu[j]-result[j])>0.002f)
+                            throw std::runtime_error("Vulkan esclusa dopo verifica numerica");
                     }
-                }
-                if (!valid || (validate && std::max_element(cpu,cpu+vocab)-cpu!=
-                                           std::max_element(result,result+vocab)-result)) {
-                    throw std::runtime_error("Vulkan esclusa dopo verifica numerica");
+                    if (greedy(cpu)!=token || greedy(result)!=token)
+                        throw std::runtime_error("Selezione Vulkan diversa dalla CPU");
                 }
                 ++gpu_steps;
-                backend="Vulkan · uscita";
-                return result;
+                backend="Vulkan · uscita + selezione";
+                return token;
             } catch (const std::exception & e) {
                 gpu.reset();
                 backend=std::string("CPU · ")+e.what();
-                if (validate) { return cpu; }
+                if (validate) return greedy(cpu);
             }
         }
 #endif
         project_cpu();
-        return cpu;
+        return greedy(cpu);
     }
 
     int run(const std::vector<int> & prompt, int limit, bool reuse,
@@ -271,6 +358,8 @@ struct engine {
         for (int token : prompt) {
             if (token < 0 || token >= vocab) { throw std::runtime_error("Invalid token ID"); }
         }
+        placement eligible(prefer_fast ? maximum : 0);
+        configure_pool(eligible.group);
         // Recurrent state cannot be rewound to a shorter prefix. Reset every
         // bank and KV slot if even one previously processed token differs.
         if (!reuse || processed.empty() || processed.size() >= prompt.size() ||
@@ -279,14 +368,32 @@ struct engine {
             for (const auto & c : caches) { reset_cache(c); }
             for (auto * state : states) { ggml_set_zero(state); }
         }
-        projections=gpu_steps=0;
+        projections=gpu_steps=batched=0;
         const int skip = int(processed.size());
         const auto start = std::chrono::steady_clock::now();
         int next = prompt[skip], steps = 0, emitted = 0;
         for (int pos = skip; pos < capacity && emitted < limit; ++pos) {
             prepare();
+            if (pos+batch<int(prompt.size())) {
+                for (int j=0;j<batch;j++) {
+                    ggml_set_i32_1d(ids,j,prompt[pos+j]);
+                    prepare_token(global[j],pos+j);
+                    prepare_token(ring[j],pos+j);
+                }
+                if (ggml_graph_compute(prefill,&pre_plan)!=GGML_STATUS_SUCCESS) {
+                    throw std::runtime_error("GGML prefill failed");
+                }
+                processed.insert(processed.end(),prompt.begin()+pos,prompt.begin()+pos+batch);
+                steps+=batch;
+                batched+=batch;
+                pos+=batch-1;
+                if (!progress(-1,pos+1)) break;
+                next=prompt[pos+1];
+                continue;
+            }
             ggml_set_i32_1d(id, 0, next);
-            for (const auto & c : caches) { prepare_token(c, pos); }
+            prepare_token(global[0],pos);
+            prepare_token(ring[0],pos);
             if (ggml_graph_compute(graph, &plan) != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("GGML graph failed");
             }
@@ -297,12 +404,7 @@ struct engine {
                 next = prompt[pos+1];
                 continue;
             }
-            const float * scores = project();
-            next = 0;
-            for (int j = 0; j < vocab; ++j) {
-                if (!std::isfinite(scores[j])) { throw std::runtime_error("Non-finite logit"); }
-                if (scores[j] > scores[next]) { next = j; }
-            }
+            next=project();
             if (next == 151645 || next == 151643) { break; }
             ++emitted;
             if (!progress(next, pos+1)) { break; }
@@ -371,13 +473,28 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_destroy(JNIEnv *
 // Only request a plan change. Apply it at the next token boundary, on
 // the worker that owns the graph, without dropping the prefix or mmap.
 extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_tune(
-        JNIEnv * env, jclass, jlong ptr, jint threads) {
+        JNIEnv * env, jclass, jlong ptr, jint threads, jboolean fast) {
     auto * decoder=reinterpret_cast<engine *>(ptr);
     if (!decoder || threads<1 || threads>decoder->maximum) {
         fail(env,"Invalid thread limit");
         return;
     }
     decoder->requested=threads;
+    decoder->prefer_fast=fast;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_interrupt(
+        JNIEnv *, jclass, jlong ptr) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (d) d->interrupted.store(true,std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_placement(
+        JNIEnv * env,jclass,jlong ptr) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (!d || !d->prefer_fast) return env->NewStringUTF("Core di sistema");
+    return env->NewStringUTF(d->group.empty() ? "Core di sistema (selezione non disponibile)" :
+                             ("Core preferiti "+d->group).c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_backend(
@@ -390,7 +507,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
         JNIEnv * env, jclass, jlong ptr) {
     auto * d=reinterpret_cast<engine *>(ptr);
     struct rusage usage{};
-    jlong values[6]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1};
+    jlong values[8]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,d ? d->batched : 0,-1};
     // RSS for the model mapping only, in KiB. No access to other processes.
     // Avoid interpreting mincore residency on files owned by a document provider.
     if (d) {
@@ -413,6 +530,8 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
     if (getrusage(RUSAGE_SELF,&usage)==0) {
         values[0]=usage.ru_majflt;
         values[1]=usage.ru_minflt;
+        values[7]=1000000LL*(usage.ru_utime.tv_sec+usage.ru_stime.tv_sec)+
+                  usage.ru_utime.tv_usec+usage.ru_stime.tv_usec;
     }
     // Process-wide. This counter may be restricted or unavailable on Android.
     if (FILE * f=std::fopen("/proc/self/io","r")) {
@@ -423,8 +542,8 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
         }
         std::fclose(f);
     }
-    jlongArray result=env->NewLongArray(6);
-    if (result) { env->SetLongArrayRegion(result,0,6,values); }
+    jlongArray result=env->NewLongArray(8);
+    if (result) { env->SetLongArrayRegion(result,0,8,values); }
     return result;
 }
 
@@ -433,6 +552,7 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
     auto * decoder = reinterpret_cast<engine *>(ptr);
     try {
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
+        decoder->interrupted.store(false,std::memory_order_relaxed);
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);
         env->GetIntArrayRegion(ids, 0, count, tokens.data());
@@ -448,7 +568,10 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         if (aborted) { decoder->processed.clear(); }
         return skip;
     } catch (const std::exception & e) {
-        if (decoder) { decoder->processed.clear(); }
+        if (decoder) {
+            decoder->processed.clear();
+            if (decoder->interrupted.load(std::memory_order_relaxed)) return 0;
+        }
         fail(env, e.what());
         return 0;
     }

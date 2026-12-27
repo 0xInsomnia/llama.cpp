@@ -7,21 +7,38 @@ profile. The rest of llama.cpp is unchanged.
 - 36 layers, 815 tensors. The 26 hybrid blocks use recurrent state and a
   128-token sliding window. The global layer and the 9 MoBA layers use causal
   attention within a single 4,096-token chunk. Longer contexts are rejected.
-- One sequence, one token per step, greedy decoding. The host CLI handles
-  one turn. No NPU, batching or multi-chunk routing.
+- One sequence, four-column prompt blocks and single-token greedy decoding.
+  The host CLI handles one turn. No NPU or multi-chunk routing.
 - The offline APK targets ARM64 with dot product instructions, Android API
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.3
+## Android 0.4
 
-Version code 4 uses the same package and model as 0.2.1. Install over the
+Version code 5 uses the same package and model as 0.3. Install over the
 previous app with the same signing key. Keep the existing GGUF in Documents.
 If Android loses the grant, select that GGUF again.
 
+### Prompt and memory changes
+
+- A separate GGML graph reads four input tokens at a time. Matrix operations
+  share one weight matrix across four columns. The hybrid recurrence and
+  each attention window still advance one position at a time. The graph
+  expands each attention result before the next write to the same ring.
+  The final one to four tokens take the original single-token path.
+- The two graphs share model weights, KV storage and recurrent state.
+  Scratch buffers total about 25 MiB on the Linux 1,536-slot test, up from
+  12 MiB. Position, slot and mask inputs are shared across layers of the
+  same type. The loader hints at read-ahead for the first Q matrix only
+  (up to 16 MiB). It retains file verification and never locks model pages.
+- Stop can interrupt CPU computation between GGML operations. An incomplete
+  step invalidates prefix reuse. A Vulkan submission already in flight must
+  finish. Worker polling drops from 50 to 1 to reduce spinning while idle.
+  Battery impact and sustained speed require measurements on a phone.
+
 ### CPU profiles and diagnostics
 
-- Auto is the new default. It starts at five threads and requests changes
+- **Bilanciata · 5** is the 0.4 default. Auto starts at five and requests changes
   at token boundaries within a pool of six. Replanning keeps model pages,
   recurrent state and KV tensors. The fixed profiles are Eco (4), Bilanciata
   (5), Prestazioni (6), and manual choices of 1, 2, 3 or 8 threads.
@@ -30,7 +47,13 @@ If Android loses the grant, select that GGUF again.
   2.5 lowers the target by one. Final samples with 5–7 intervals can inform
   the next turn. Thermal status light or unavailable caps the target at 5,
   moderate or higher at 4. The thresholds are heuristics, not performance
-  guarantees. Manual modes leave scheduling to Android with a fixed count.
+  guarantees. Fixed profiles keep their selected thread count.
+- **Core · Android** is the default. **Core · Veloci** is an opt-in for
+  the session. It considers only eligible CPUs, ranked by capacity or maximum
+  frequency, and keeps ties together. It targets at least the pool size
+  (six in Auto). The inference worker restores its mask after each request.
+  If system information or affinity control is unavailable the report shows
+  system placement. A selected group is an allowed set, not a usage trace.
 - Prompt ingestion skips the 151,936-way output projection for intermediate
   input tokens. Only the last input token and decode steps need logits.
 - Tap **Dettagli** on a response or **Copia risultati** after a benchmark.
@@ -38,17 +61,21 @@ If Android loses the grant, select that GGUF again.
   run. Major page faults and storage read bytes are for the whole process.
   They cannot establish how many model bytes were reread. Unavailable data
   appears as n.d. The CPU frequency range is a snapshot of readable sysfs
-  clock entries, not a time average or proof of core placement.
-- Benchmark resets the sequence on each trial. Its Auto controller starts
-  fresh, then carries its decisions across the three trials. For comparisons,
-  keep the prompt, thread profile and initial conditions similar. Compare
-  first-trial latency separately from the other two trials.
+  clock entries. CPU time is cumulative user and system time for all
+  process threads and can exceed elapsed time. It does not measure energy.
+- Benchmark runs a separate five-input warm-up including one projection.
+  The three measured trials reset the sequence, with no prefix reuse.
+  A fresh Auto controller carries its decisions across the measured trials.
+  Each metric has its own median. Both setup and warm-up remain visible
+  outside those medians. Normal chat never runs the synthetic warm-up.
 
 ### Optional Vulkan experiment
 
 The Android test package includes **Vulkan sperimentale**. It starts off.
-The 36 layers still run on CPU. Only the Q6_K output projection can run via
-Vulkan compute. The shader consumes the same Q8_K activation quantization
+The 36 layers still run on CPU. The Q6_K output projection, tile maxima and
+final greedy token selection run in one Vulkan command buffer with compute
+barriers. A nonfinite result propagates an invalid index. After validation,
+the host reads only the selected ID. The shader uses the same Q8_K quantization
 as the CPU. Four coherent buffers store a copy of the output weights, about
 305 MiB plus driver overhead. Initialization and transfer can increase latency.
 
@@ -164,7 +191,7 @@ bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf 
 ```
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.3 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.4 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -200,7 +227,7 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Parts}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
@@ -225,11 +252,19 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.3 runtime stability must be measured on the device.
+0.4 runtime stability must be measured on the device.
+
+To compare a separate 0.3 host build with this version, run
+`python3 check-prefill.py /path/to/old/shinkei-decode build/shinkei-decode think.gguf`.
+Use the same compiler, build flags, thread count and machine. The script
+alternates the order for repeated runs and checks the greedy sequence
+including a 139-token input crossing the 128-token ring boundary.
+It times the decode loop, excluding model setup and initial cache reset.
+These elapsed times are separate from the Android tap-to-first-word metric.
 
 ### Verification
 
-Linux x86-64 passed both CTest checks. Using all 27 BF16 tensors of layer 4
+Linux x86-64 passed all three CTest checks. Using all 27 BF16 tensors of layer 4
 expanded to FP32, six synthetic inputs including a reset agreed with NumPy
 FP64 to maximum absolute error 3.363e-6 and RMSE 2.748e-7. The full quantized
 decoder returned “4” for the example above. A Linux JVM using the Java
