@@ -1,0 +1,45 @@
+#pragma once
+
+#include "ggml.h"
+#include <cstdint>
+
+namespace shinkei {
+
+// SpikingBrain 2.0 rsft_config, one sequence, one token per invocation.
+constexpr int dim = 128, heads = 32, kv_heads = 8, window = 128;
+constexpr int width = 2560, intermediate = 9728;
+
+struct window_cache {
+    ggml_tensor * keys;    // [dim*kv_heads, window], RoPE already applied
+    ggml_tensor * values;  // [dim*kv_heads, window]
+    ggml_tensor * pos;     // I32 absolute position
+    ggml_tensor * slot;    // I32 circular write index
+    ggml_tensor * mask;    // [window] additive padding mask
+};
+
+// Allocate in persistent storage. Reset before use, then call prepare_token
+// with consecutive zero-based positions before each graph execution.
+window_cache new_cache(ggml_context * ctx);
+void reset_cache(const window_cache & cache);
+void prepare_token(const window_cache & cache, int32_t position);
+
+// Input projections before Q/K normalization. Returns [dim,heads].
+// Both cache writes are dependencies of the returned tensor.
+ggml_tensor * build_window(ggml_context * ctx, const window_cache & cache,
+                           ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
+                           ggml_tensor * q_norm, ggml_tensor * k_norm);
+
+// Checkpoint names relative to one hybrid layer. Matrix shapes use GGML
+// order [input,output]. The resolver must return contiguous FP32 tensors.
+using resolve_weight = ggml_tensor * (*)(void *, const char *, int, int);
+struct block_result {
+    ggml_tensor * output;           // [width] after second residual
+    ggml_tensor * updated;          // persistent recurrent write, also expand this
+    ggml_tensor * attention;        // merged attention before the first residual
+    ggml_tensor * local;            // local attention before output projection
+};
+
+block_result build_hybrid(ggml_context * ctx, ggml_tensor * hidden,
+                          ggml_tensor * recurrent, const window_cache & cache,
+                          resolve_weight resolve, void * user);
+} // namespace shinkei

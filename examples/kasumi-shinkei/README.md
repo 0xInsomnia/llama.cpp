@@ -1,19 +1,73 @@
 # Kasumi Shinkei · SpikingBrain 2.0 on GGML
 
-This experiment implements the routed gated delta recurrence of the 5B text
-configuration for one FP32 decode token at a time. It runs on the GGML CPU
-backend in this checkout. The default llama.cpp build is unchanged. There is
-no model loader, GGUF conversion or text generation yet.
+This example implements one hybrid decoder block for the SpikingBrain 2.0
+5B text configuration. It includes both attention paths, their projections
+and merge, both residuals and the gated MLP. It decodes one FP32 token at a
+time for one sequence on GGML CPU. The default llama.cpp build is unchanged.
+There is no checkpoint loader, GGUF conversion or text generation yet.
 
-## Check the GGML graph
+## Build and test on Linux
 
-From this directory, with CMake and a C++17 compiler:
+From this directory, with CMake, a C++17 compiler, Python 3 and NumPy:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CPU=ON -DGGML_BACKEND_DL=OFF
-cmake --build build --target shinkei-check -j 4
+cmake --build build --target shinkei-check shinkei-fixture -j 4
 (cd build && ctest --output-on-failure)
+python3 check-hybrid.py build/shinkei-fixture --extended
 ```
+
+The Python test is registered with CTest when NumPy is available during
+configuration on a native Unix host. The fixture allocates full-size FP32
+matrices, so allow at least 1 GiB of free RAM. The C++ tests were built
+directly with GCC 14.2 against this checkout. CMake and Android remain untested.
+
+## Hybrid block
+
+`hybrid.cpp` follows BICLab's [hybrid attention](https://github.com/BICLab/SpikingBrain2.0/blob/02561132682c2a66925bb0df9f6a1d3f9e816723/spb2/sse_swa.py#L1087-L1222)
+and [decoder block](https://github.com/BICLab/SpikingBrain2.0/blob/02561132682c2a66925bb0df9f6a1d3f9e816723/spb2/modeling_sse_swa_moba.py#L139-L196).
+The target configuration has 26 hybrid blocks, 9 MoBA blocks and one global
+attention block. Only the hybrid type is implemented here.
+
+1. Use a persistent tensor context for weights, input, recurrent state and
+   `new_cache`. Pass a resolver for layer-relative tensor names to
+   `build_hybrid`. Shapes are in GGML order. See `check-hybrid.cpp` for the
+   allocation sequence and example resolver.
+2. Expand both `output` and `updated` in the same graph. K/V writes precede
+   local attention. The recurrent write is a separate graph root.
+3. Before each new sequence, zero the recurrent state and call `reset_cache`
+   on the backend-allocated window tensors. Call `prepare_token` with
+   consecutive absolute positions starting at zero before each compute.
+   A failed execution may have changed state. Reset before restarting.
+4. The 128-slot ring stores already rotated keys and plain values. Absolute
+   positions determine split-half RoPE phases with base 5,000,000. Only the
+   write index wraps. Each of 8 K/V heads serves 4 adjacent query heads.
+   The current token is included. Persistent FP32 K/V costs 1 MiB per hybrid
+   layer, in addition to the 10 MiB recurrent state.
+
+### Numerical coverage
+
+`check-hybrid.py` compares GGML to FP64 NumPy using a chronological history
+and independent attention, projection and MLP calculations. For recurrence
+it reuses the FP64 equations in `check.py`. Synthetic projections have three
+taps per row to keep the reference cheap. GGML runs dense matrix operations.
+The check compares local attention, the normalized merge and final hidden
+state. It uses absolute and relative tolerances of 5e-5, with a tighter
+2e-6 check on uniform attention at the two wrap boundaries.
+
+| Direct GCC build, x86-64 | Steps including reset | Maximum absolute error |
+|---|---:|---:|
+| Window, native CPU | 260 | 7.302e-6 |
+| Full hybrid block, native CPU, extended | 131 | 6.056e-6 |
+| Window, OpenMP | 260 | 7.421e-6 |
+| Full hybrid block, OpenMP, short | 6 | 9.663e-7 |
+
+Both thread counts (1 and 4) passed. The last step repeats the first input
+after clearing both caches. The extended check includes 130 consecutive
+steps followed by that reset. These checks do not establish parity with
+trained weights, very long contexts, reduced precision or a phone.
+
+## Recurrence in isolation
 
 The test builds the graph once per thread count and runs 32 synthetic tokens
 with a reset at token 17. It compares all 4,096 output values and all 2,621,440
@@ -102,5 +156,6 @@ Assuming 16-bit KV, 8 KV heads of width 128, 10 layers retaining all tokens and
 | 8192 | 260 MiB | 333 MiB | 593 MiB |
 
 These figures exclude weights, allocator overhead, scratch buffers and OS use.
-Next, validate projected inputs against a real checkpoint and implement the
-sliding-window branch, normalization and merge before testing a complete layer.
+The table assumes a future 16-bit KV implementation. The current FP32 hybrid
+test uses twice the window KV bytes. Next, check tensor names and outputs
+against a real checkpoint before quantizing the block.
