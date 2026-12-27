@@ -45,3 +45,21 @@ if(ANDROID)
     target_link_libraries(shinkei PRIVATE shinkei-ggml)
     target_link_options(shinkei PRIVATE "-Wl,-z,max-page-size=16384")
 endif()
+
+# Host shader compiler, Android system Vulkan loader. CPU-only is the default.
+option(SHINKEI_VULKAN "Experimental Q6_K output projection for Android" OFF)
+if(ANDROID AND SHINKEI_VULKAN)
+    find_program(SHINKEI_GLSLANG glslangValidator NO_CMAKE_FIND_ROOT_PATH)
+    if(NOT SHINKEI_GLSLANG)
+        message(FATAL_ERROR "Install glslangValidator or set SHINKEI_GLSLANG")
+    endif()
+    set(SPV_HEADER "${CMAKE_CURRENT_BINARY_DIR}/head-spv.h")
+    add_custom_command(OUTPUT "${SPV_HEADER}"
+        COMMAND "${SHINKEI_GLSLANG}" -V "${CMAKE_CURRENT_SOURCE_DIR}/head.comp"
+                --vn head_spv -o "${SPV_HEADER}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/head.comp" VERBATIM)
+    target_sources(shinkei PRIVATE vk-head.cpp "${SPV_HEADER}")
+    target_include_directories(shinkei PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(shinkei PRIVATE SHINKEI_VULKAN)
+    target_link_libraries(shinkei PRIVATE vulkan)
+endif()

@@ -1,0 +1,73 @@
+package it.kasumi.shinkei;
+
+import java.util.Locale;
+import java.util.function.IntSupplier;
+
+/** One inference or one trial. Poll only at safe token boundaries. */
+final class RunStats {
+    private final Engine engine;
+    private final Policy policy;
+    private final IntSupplier thermal;
+    private final long[] before;
+    private final StringBuilder trace=new StringBuilder();
+    private int active,intervals,steps,changes;
+    private long anchor,last;
+    private final boolean auto;
+
+    RunStats(Engine engine,Policy policy,int mode,IntSupplier thermal) {
+        this.engine=engine; this.policy=policy; this.thermal=thermal;
+        auto=mode==Policy.AUTO;
+        active=auto ? policy.choose(thermal.getAsInt(),0) : mode;
+        trace.append(active);
+        engine.useThreads(active);
+        before=engine.counters();
+    }
+
+    String active() { return active+" thread"; }
+
+    void step(int id) {
+        if (!auto) return;
+        steps++;
+        if (id<0) {
+            if (steps%8==0) decide(0);
+            return;
+        }
+        long now=System.nanoTime(); last=now;
+        if (anchor==0) { anchor=now; return; }
+        if (++intervals>=8) evaluate(now);
+    }
+
+    private void evaluate(long now) {
+        double rate=intervals*1e9/Math.max(1L,now-anchor);
+        anchor=now; intervals=0;
+        decide(rate);
+    }
+
+    private void decide(double speed) {
+        int next=policy.choose(thermal.getAsInt(),speed);
+        if (next==active) return;
+        engine.useThreads(next);
+        active=next;
+        if (++changes<=6) trace.append(" → ").append(next);
+        else if (changes==7) trace.append(" …");
+    }
+
+    private static String delta(long a,long b) {
+        return a<0 || b<a ? "n.d." : Long.toString(b-a);
+    }
+
+    String finish() {
+        long[] end=engine.counters();
+        String reads=before[2]<0 || end[2]<before[2] ? "n.d." :
+            String.format(Locale.ITALY,"%.1f MiB",(end[2]-before[2])/1048576.0);
+        String rss=before[5]<0 || end[5]<0 ? "n.d." :
+            (before[5]/1024)+" → "+(end[5]/1024)+" MiB";
+        String gpu=end[4]>0 ? " · "+end[4]+"/"+end[3]+" proiezioni GPU" : "";
+        String report="Thread "+trace+" · "+engine.backend()+gpu+
+            "\nGGUF in RAM · "+rss+"\nLetture app "+reads+
+            " · Fault maggiori "+delta(before[0],end[0]);
+        // Short answers contribute a sample only for the next turn.
+        if (auto && intervals>=5) policy.choose(thermal.getAsInt(),intervals*1e9/Math.max(1L,last-anchor));
+        return report;
+    }
+}

@@ -1,0 +1,42 @@
+#version 450
+// A workgroup computes one 2560-wide Q6_K x Q8_K row. Byte addressing
+// through uint avoids requiring 8-bit storage or floating-point extensions.
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Weights { uint w[]; };
+layout(std430,binding=1) readonly buffer Input { uint x[]; };
+layout(std430,binding=2) writeonly buffer Logits { float result[]; };
+layout(push_constant) uniform Chunk { uint base; };
+shared float partial[64];
+
+uint weightByte(uint off) { return bitfieldExtract(w[off>>2],int(off&3u)*8,8); }
+int activation(uint off) { return bitfieldExtract(int(x[off>>2]),int(off&3u)*8,8); }
+int scale(uint off) { return bitfieldExtract(int(w[off>>2]),int(off&3u)*8,8); }
+
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    uint row=gl_WorkGroupID.x;
+    uint halfBlock=lane/32u;
+    uint col=lane%32u;
+    float sum=0.0;
+    for (uint b=0;b<10;b++) {
+        uint p=row*2100u+b*210u;
+        uint a=b*292u;
+        uint lo=p+64u*halfBlock+col;
+        uint l0=weightByte(lo), l1=weightByte(lo+32u);
+        uint hi=weightByte(p+128u+lane);
+        uint sc=p+192u+8u*halfBlock+col/16u;
+        uint v=a+4u+128u*halfBlock+col;
+        int dot0=(int((l0&15u)|((hi&3u)<<4))-32)*scale(sc)*activation(v);
+        int dot1=(int((l1&15u)|((hi&12u)<<2))-32)*scale(sc+2u)*activation(v+32u);
+        int dot2=(int((l0>>4)|(hi&48u))-32)*scale(sc+4u)*activation(v+64u);
+        int dot3=(int((l1>>4)|((hi&192u)>>2))-32)*scale(sc+6u)*activation(v+96u);
+        float d=unpackHalf2x16(w[(p+208u)>>2] >> ((p&2u)*8u)).x;
+        sum+=float(dot0+dot1+dot2+dot3)*d*uintBitsToFloat(x[a>>2]);
+    }
+    partial[lane]=sum;
+    for (uint n=32u;n>0u;n>>=1u) {
+        barrier();
+        if (lane<n) partial[lane]+=partial[lane+n];
+    }
+    if (lane==0u) result[base+row]=partial[0];
+}

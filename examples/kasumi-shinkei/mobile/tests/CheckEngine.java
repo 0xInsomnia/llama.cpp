@@ -28,13 +28,17 @@ public final class CheckEngine {
     public static void main(String[] args) throws Exception {
         bpe=new Bpe(new FileInputStream(args[0]));
         try (Engine e=new Engine()) {
-            e.open(0,4);
-            require(e.ready(4));
+            e.open(0,6);
+            e.useThreads(5);
+            require(e.ready(6));
             String q="quanto fa 4+4";
             Conversation.Turn first=ask(e,q,true,false);
             require(first.answer().contains("8"));
+            require(e.counters()[3]==first.count+1);
+            e.useThreads(4);
             Conversation.Turn next=ask(e,"E se aggiungo 1? Rispondi solo col numero.",true,true);
             require(next.answer().contains("9"));
+            e.useThreads(6);
             chat.clear();
             Conversation.Turn again=ask(e,q,true,false);
             require(first.answer().equals(again.answer()));
@@ -42,12 +46,15 @@ public final class CheckEngine {
             int[] ids=bpe.prompt(q,false);
             int[] reference=new int[32];
             for (int i=0;i<3;i++) {
+                final int pass=i;
                 int[] out=new int[32], count={0};
                 require(e.run(ids,32,false,(id,step)->{
                     if (id>=0) out[count[0]++]=id;
+                    if (pass==1 && count[0]==8) e.useThreads(4);
+                    if (pass==1 && count[0]==16) e.useThreads(5);
                     return true;
                 })==0);
-                require(count[0]==32);
+                require(count[0]==32 && e.counters()[3]==32 && e.counters()[4]==0);
                 if (i>0) require(Arrays.equals(reference,out));
                 reference=out;
             }

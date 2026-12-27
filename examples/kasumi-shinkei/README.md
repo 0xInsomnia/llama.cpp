@@ -8,12 +8,59 @@ profile. The rest of llama.cpp is unchanged.
   128-token sliding window. The global layer and the 9 MoBA layers use causal
   attention within a single 4,096-token chunk. Longer contexts are rejected.
 - One sequence, one token per step, greedy decoding. The host CLI handles
-  one turn. No GPU, NPU, batching or multi-chunk routing.
+  one turn. No NPU, batching or multi-chunk routing.
 - The offline APK targets ARM64 with dot product instructions, Android API
-  28+ and 1, 2, 3, 4 (default), 5, 6 or 8 CPU threads. It declares no
+  28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.2.1
+## Android 0.3
+
+Version code 4 uses the same package and model as 0.2.1. Install over the
+previous app with the same signing key. Keep the existing GGUF in Documents.
+If Android loses the grant, select that GGUF again.
+
+### CPU profiles and diagnostics
+
+- Auto is the new default. It starts at five threads and requests changes
+  at token boundaries within a pool of six. Replanning keeps model pages,
+  recurrent state and KV tensors. The fixed profiles are Eco (4), Bilanciata
+  (5), Prestazioni (6), and manual choices of 1, 2, 3 or 8 threads.
+- Auto samples generation over eight token intervals. Two qualifying samples
+  allow an increase (3 tok/s for 4 to 5, 4 tok/s for 5 to 6). A rate below
+  2.5 lowers the target by one. Final samples with 5–7 intervals can inform
+  the next turn. Thermal status light or unavailable caps the target at 5,
+  moderate or higher at 4. The thresholds are heuristics, not performance
+  guarantees. Manual modes leave scheduling to Android with a fixed count.
+- Prompt ingestion skips the 151,936-way output projection for intermediate
+  input tokens. Only the last input token and decode steps need logits.
+- Tap **Dettagli** on a response or **Copia risultati** after a benchmark.
+  The GGUF line shows RSS in the mapped model region, before and after the
+  run. Major page faults and storage read bytes are for the whole process.
+  They cannot establish how many model bytes were reread. Unavailable data
+  appears as n.d. The CPU frequency range is a snapshot of readable sysfs
+  clock entries, not a time average or proof of core placement.
+- Benchmark resets the sequence on each trial. Its Auto controller starts
+  fresh, then carries its decisions across the three trials. For comparisons,
+  keep the prompt, thread profile and initial conditions similar. Compare
+  first-trial latency separately from the other two trials.
+
+### Optional Vulkan experiment
+
+The Android test package includes **Vulkan sperimentale**. It starts off.
+The 36 layers still run on CPU. Only the Q6_K output projection can run via
+Vulkan compute. The shader consumes the same Q8_K activation quantization
+as the CPU. Four coherent buffers store a copy of the output weights, about
+305 MiB plus driver overhead. Initialization and transfer can increase latency.
+
+On the first projected token of every run, compare all GPU logits to CPU
+(absolute tolerance 0.002) and require the same greedy ID. Unavailable
+hardware, a failed Vulkan operation, a nonfinite result or a failed initial
+comparison triggers CPU fallback. A later token can still differ by rounding.
+The report gives actual GPU projections including the validation step.
+Use the same fixed profile with Vulkan off and on to compare throughput.
+
+
+### Model storage and conversation
 
 This APK updates v0.2 in place when signed with the same key. Keep your
 signing key backed up outside Git. The app ID remains `it.kasumi.shinkei.v02`.
@@ -36,8 +83,8 @@ Version 0.1 used a separate private directory and has no export interface.
   Stopped, truncated and empty answers are excluded, as is private reasoning.
   **Nuova chat** clears the visible transcript and conversation context.
 - A single worker owns the memory mapping, graph, reusable buffers and CPU
-  pool. The engine is released on teardown, model replacement, thread count
-  change at next use or idle memory pressure. Mapped pages may be evicted.
+  pool. The engine is released on teardown, model replacement, pool size
+  change at next use, backend switch or idle memory pressure. Mapped pages may be evicted.
   Recurrent and KV state are reused only when every processed ID matches
   a strict prefix of the next prompt. Otherwise both are reset.
 - **Benchmark × 3** runs the same Italian arithmetic prompt three times,
@@ -116,6 +163,12 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
+The CMake default is CPU-only. To include the optional output projection
+as in the 0.3 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+command. Install glslangValidator on the host or pass its absolute path
+via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
+at build time. The NDK provides the Android Vulkan loader interface.
+
 To reuse the v0.1 vocabulary, supply the verified `vocab.bin` asset in place
 of tokenizer.json. The script checks its pinned SHA-256 digest.
 
@@ -147,17 +200,32 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine}.java mobile/tests/{CheckConversation,CheckEngine}.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Parts}.java mobile/tests/Check*.java
+java -cp jni it.kasumi.shinkei.CheckPolicy
 python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckEngine jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAdaptive jni/vocab.bin <think.gguf
+```
+
+With a Vulkan development environment and a working compute driver:
+
+```sh
+glslangValidator -V head.comp --vn head_spv -o jni/head-spv.h
+c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -DSHINKEI_VULKAN -Ijni -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp vk-head.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread -lvulkan
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckVulkan jni/vocab.bin true <think.gguf
+VK_ICD_FILENAMES=/dev/null java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckVulkan jni/vocab.bin false <think.gguf
 ```
 
 The JVM smoke test checks greedy answers for the pinned model. Quantization
 or backend changes can alter exact wording. It exercises prefix reuse, reset,
 cancellation, three independent 32-token trials and switching to two threads.
 The 0.2 x86-64 run returned 8 for the first addition and 9 after a follow-up
-that reused 27 tokens. The Android v0.2 APK still needs a device test.
+that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
+token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
+addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
+test used a software driver. Physical GPU speed, memory behavior and Android
+0.3 runtime stability must be measured on the device.
 
 ### Verification
 

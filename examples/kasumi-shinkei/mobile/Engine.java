@@ -6,20 +6,33 @@ final class Engine implements AutoCloseable {
     interface Listener {
         boolean onStep(int token, int position);
     }
-    private static native long create(int fd, int threads);
+    private static native long create(int fd, int threads, boolean vulkan);
+    private static native void tune(long ptr, int threads);
+    private static native String backend(long ptr);
+    private static native long[] counters(long ptr);
     private static native void destroy(long ptr);
     private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, Listener listener);
 
     private int threads;
+    private boolean gpu;
     private long handle;
 
     boolean ready(int count) { return handle!=0 && threads==count; }
 
-    void open(int fd, int count) {
+    boolean ready(int count,boolean vk) { return ready(count) && gpu==vk; }
+
+    void open(int fd, int count) { open(fd,count,false); }
+
+    void open(int fd,int count,boolean vk) {
         close();
-        handle=create(fd,count);
+        handle=create(fd,count,vk);
+        gpu=vk;
         threads=count;
     }
+
+    void useThreads(int count) { tune(handle,count); }
+    String backend() { return backend(handle); }
+    long[] counters() { return counters(handle); }
 
     int run(int[] prompt, int limit, boolean reuse, Listener listener) {
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
