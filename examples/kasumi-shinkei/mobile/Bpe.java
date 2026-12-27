@@ -38,7 +38,7 @@ final class Bpe {
         return tokens[id];
     }
 
-    int[] prompt(String text) {
+    int[] prompt(String text, boolean fast) {
         // Encode user text as ordinary pieces. Delimiters come from the template.
         ArrayList<Integer> ids = new ArrayList<>(Arrays.asList(151644, 872, 198));
         Matcher matcher = PIECES.matcher(Normalizer.normalize(text, Normalizer.Form.NFC));
@@ -60,7 +60,9 @@ final class Bpe {
             }
             for (int i=0; i<n; ++i) ids.add(word[i]);
         }
-        Collections.addAll(ids, 151645, 198, 151644, 77091, 198, 151667, 198);
+        Collections.addAll(ids, 151645, 198, 151644, 77091, 198, 151667);
+        if (fast) Collections.addAll(ids, 271, 151668, 271);
+        else ids.add(198);
         int[] out = new int[ids.size()];
         for (int i=0; i<out.length; ++i) out[i] = ids.get(i);
         return out;

@@ -102,96 +102,125 @@ struct weights {
     }
 };
 
-void run(int fd, const std::vector<int> & prompt, int limit, int threads, int capacity,
-         const std::function<bool(int,int)> & progress) {
-    if (prompt.empty() || capacity < 1 || capacity > 4096 || limit < 1 || limit > 4096 ||
-        threads < 1 || threads > 32 || prompt.size() + limit - 1 > size_t(capacity)) {
-        throw std::runtime_error("Invalid prompt, generation limit or context");
-    }
-    for (int token : prompt) {
-        if (token < 0 || token >= vocab) { throw std::runtime_error("Invalid token ID"); }
-    }
-    ggml_cpu_init();
-    weights model(fd);
-    arena persistent(ggml_init({2u<<20, nullptr, true}), ggml_free);
-    arena scratch(ggml_init({24u<<20, nullptr, true}), ggml_free);
-    auto * p = persistent.get();
-    auto * ctx = scratch.get();
-    if (!ctx || !p) { throw std::runtime_error("Context allocation failed"); }
-    auto * graph = ggml_new_graph_custom(ctx, 16384, false);
-    auto * id = ggml_new_tensor_1d(p, GGML_TYPE_I32, 1);
-    auto * x = ggml_get_rows(ctx, model.get("model.embeddings.weight", width, vocab), id);
+// Single owner, serialized by the Java worker. Mapping, graph, thread pool
+// and recurrent storage survive turns. No pointers into Java memory are kept.
+struct engine {
+    int capacity;
+    weights model;
+    arena persistent{ggml_init({2u<<20, nullptr, true}), ggml_free};
+    arena scratch{ggml_init({24u<<20, nullptr, true}), ggml_free};
+    ggml_cgraph * graph;
+    ggml_tensor * id;
+    ggml_tensor * logits;
     std::vector<window_cache> caches;
     std::vector<ggml_tensor *> states;
-    for (int i = 0; i < layers; ++i) {
-        model.prefix = "model.layers." + std::to_string(i) + ".";
-        const bool full = std::binary_search(std::begin(dense), std::end(dense), i);
-        caches.push_back(new_cache(p, full ? capacity : window));
-        if (full) {
-            x = build_dense(ctx, x, caches.back(), weights::lookup, &model);
-        } else {
-            auto * state = ggml_new_tensor_4d(p, GGML_TYPE_F32, dim, dim, heads, 5);
-            states.push_back(state);
-            auto block = build_hybrid(ctx, x, state, caches.back(), weights::lookup, &model);
-            // Place writeback next to the layer so the allocator can reuse
-            // packed recurrent results instead of holding 26 of them live.
-            ggml_build_forward_expand(graph, block.updated);
-            x = block.output;
-        }
-        ggml_build_forward_expand(graph, x);
-    }
-    auto * final = ggml_mul(ctx, ggml_rms_norm(ctx, x, 1e-6f), model.get("model.norm.weight", width));
-    auto * logits = ggml_mul_mat(ctx, model.get("lm_head.weight", width, vocab), final);
-    ggml_set_output(logits);
-    ggml_build_forward_expand(graph, logits);
-    if (model.matched != 815) { throw std::runtime_error("Unexpected weight count"); }
+    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, ggml_backend_buffer_free};
+    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> alloc{nullptr, ggml_gallocr_free};
+    std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool{nullptr, ggml_threadpool_free};
+    ggml_cplan plan{};
+    std::vector<uint8_t> work;
+    std::vector<int> processed;
 
-    auto * buft = ggml_backend_cpu_buffer_type();
-    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
-        ggml_backend_alloc_ctx_tensors_from_buft(p, buft), ggml_backend_buffer_free);
-    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> alloc(
-        ggml_gallocr_new(buft), ggml_gallocr_free);
-    if (!buffer || !alloc || !ggml_gallocr_alloc_graph(alloc.get(), graph)) {
-        throw std::runtime_error("CPU buffer allocation failed");
+    engine(int fd, int threads, int context) : capacity(context), model(fd) {
+        if (context < 1 || context > 4096 || threads < 1 || threads > 32) {
+            throw std::runtime_error("Invalid context or thread count");
+        }
+        ggml_cpu_init();
+        auto * p = persistent.get();
+        auto * ctx = scratch.get();
+        if (!ctx || !p) { throw std::runtime_error("Context allocation failed"); }
+        graph = ggml_new_graph_custom(ctx, 16384, false);
+        id = ggml_new_tensor_1d(p, GGML_TYPE_I32, 1);
+        auto * x = ggml_get_rows(ctx, model.get("model.embeddings.weight", width, vocab), id);
+        for (int i = 0; i < layers; ++i) {
+            model.prefix = "model.layers." + std::to_string(i) + ".";
+            const bool full = std::binary_search(std::begin(dense), std::end(dense), i);
+            caches.push_back(new_cache(p, full ? capacity : window));
+            if (full) {
+                x = build_dense(ctx, x, caches.back(), weights::lookup, &model);
+            } else {
+                auto * state = ggml_new_tensor_4d(p, GGML_TYPE_F32, dim, dim, heads, 5);
+                states.push_back(state);
+                auto block = build_hybrid(ctx, x, state, caches.back(), weights::lookup, &model);
+                // Place writeback next to the layer so the allocator can reuse
+                // packed recurrent results instead of holding 26 of them live.
+                ggml_build_forward_expand(graph, block.updated);
+                x = block.output;
+            }
+            ggml_build_forward_expand(graph, x);
+        }
+        auto * final = ggml_mul(ctx, ggml_rms_norm(ctx, x, 1e-6f), model.get("model.norm.weight", width));
+        logits = ggml_mul_mat(ctx, model.get("lm_head.weight", width, vocab), final);
+        ggml_set_output(logits);
+        ggml_build_forward_expand(graph, logits);
+        if (model.matched != 815) { throw std::runtime_error("Unexpected weight count"); }
+
+        auto * buft = ggml_backend_cpu_buffer_type();
+        buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(p, buft));
+        alloc.reset(ggml_gallocr_new(buft));
+        if (!buffer || !alloc || !ggml_gallocr_alloc_graph(alloc.get(), graph)) {
+            throw std::runtime_error("CPU buffer allocation failed");
+        }
+        auto params = ggml_threadpool_params_default(threads);
+        pool.reset(ggml_threadpool_new(&params));
+        if (!pool) { throw std::runtime_error("Thread pool allocation failed"); }
+        plan = ggml_graph_plan(graph, threads, pool.get());
+        work.resize(plan.work_size);
+        plan.work_data = work.data();
+        processed.reserve(capacity);
+        std::fprintf(stderr, "layers=36 tensors=%d weights=%zu cache=%zu graph=%zu bytes\n",
+                     model.matched, model.file.size, ggml_backend_buffer_get_size(buffer.get()),
+                     ggml_gallocr_get_buffer_size(alloc.get(), 0));
     }
-    for (const auto & c : caches) { reset_cache(c); }
-    for (auto * state : states) { ggml_set_zero(state); }
-    auto params = ggml_threadpool_params_default(threads);
-    std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool(
-        ggml_threadpool_new(&params), ggml_threadpool_free);
-    auto plan = ggml_graph_plan(graph, threads, pool.get());
-    std::vector<uint8_t> work(plan.work_size);
-    plan.work_data = work.data();
-    std::fprintf(stderr, "layers=36 tensors=%d weights=%zu cache=%zu graph=%zu bytes\n",
-                 model.matched, model.file.size, ggml_backend_buffer_get_size(buffer.get()),
-                 ggml_gallocr_get_buffer_size(alloc.get(), 0));
-    const auto start = std::chrono::steady_clock::now();
-    int next = prompt.front(), steps = 0, emitted = 0;
-    for (int pos = 0; pos < capacity && emitted < limit; ++pos) {
-        ggml_set_i32_1d(id, 0, next);
-        for (const auto & c : caches) { prepare_token(c, pos); }
-        if (ggml_graph_compute(graph, &plan) != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("GGML graph failed");
+
+    int run(const std::vector<int> & prompt, int limit, bool reuse,
+            const std::function<bool(int,int)> & progress) {
+        if (prompt.empty() || limit < 1 || limit > capacity ||
+            prompt.size() + limit - 1 > size_t(capacity)) {
+            throw std::runtime_error("Invalid prompt or generation limit");
         }
-        ++steps;
-        if (pos+1 < int(prompt.size())) {
-            if (!progress(-1, steps)) { break; }
-            next = prompt[pos+1];
-            continue;
+        for (int token : prompt) {
+            if (token < 0 || token >= vocab) { throw std::runtime_error("Invalid token ID"); }
         }
-        auto * scores = static_cast<const float *>(logits->data);
-        next = 0;
-        for (int j = 0; j < vocab; ++j) {
-            if (!std::isfinite(scores[j])) { throw std::runtime_error("Non-finite logit"); }
-            if (scores[j] > scores[next]) { next = j; }
+        // Recurrent state cannot be rewound to a shorter prefix. Reset every
+        // bank and KV slot if even one previously processed token differs.
+        if (!reuse || processed.empty() || processed.size() >= prompt.size() ||
+            !std::equal(processed.begin(), processed.end(), prompt.begin())) {
+            processed.clear();
+            for (const auto & c : caches) { reset_cache(c); }
+            for (auto * state : states) { ggml_set_zero(state); }
         }
-        if (next == 151645 || next == 151643) { break; }
-        ++emitted;
-        if (!progress(next, steps)) { break; }
+        const int skip = int(processed.size());
+        const auto start = std::chrono::steady_clock::now();
+        int next = prompt[skip], steps = 0, emitted = 0;
+        for (int pos = skip; pos < capacity && emitted < limit; ++pos) {
+            ggml_set_i32_1d(id, 0, next);
+            for (const auto & c : caches) { prepare_token(c, pos); }
+            if (ggml_graph_compute(graph, &plan) != GGML_STATUS_SUCCESS) {
+                throw std::runtime_error("GGML graph failed");
+            }
+            ++steps;
+            processed.push_back(next);
+            if (pos+1 < int(prompt.size())) {
+                if (!progress(-1, pos+1)) { break; }
+                next = prompt[pos+1];
+                continue;
+            }
+            auto * scores = static_cast<const float *>(logits->data);
+            next = 0;
+            for (int j = 0; j < vocab; ++j) {
+                if (!std::isfinite(scores[j])) { throw std::runtime_error("Non-finite logit"); }
+                if (scores[j] > scores[next]) { next = j; }
+            }
+            if (next == 151645 || next == 151643) { break; }
+            ++emitted;
+            if (!progress(next, pos+1)) { break; }
+        }
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::fprintf(stderr, "steps=%d emitted=%d seconds=%.3f steps/s=%.2f\n", steps, emitted, seconds, steps/seconds);
+        return skip;
     }
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    std::fprintf(stderr, "steps=%d emitted=%d seconds=%.3f steps/s=%.2f\n", steps, emitted, seconds, steps/seconds);
-}
+};
 } // namespace
 
 #ifndef SHINKEI_JNI
@@ -201,8 +230,6 @@ int bounded(const char * str, int low, int high) {
     if (str[used] || n < low || n > high) { throw std::runtime_error("Argument out of range"); }
     return n;
 }
-
-
 
 int main(int argc, char ** argv) {
     if (argc != 5) {
@@ -219,8 +246,8 @@ int main(int argc, char ** argv) {
         auto close_file = [](FILE * handle) { std::fclose(handle); };
         std::unique_ptr<FILE, decltype(close_file)> f(std::fopen(argv[1], "rb"), close_file);
         if (!f) { throw std::runtime_error("Cannot open model"); }
-        run(fileno(f.get()), prompt, bounded(argv[2], 1, 4096), bounded(argv[3], 1, 32),
-            bounded(argv[4], 1, 4096), [](int id, int) {
+        engine decoder(fileno(f.get()), bounded(argv[3], 1, 32), bounded(argv[4], 1, 4096));
+        decoder.run(prompt, bounded(argv[2], 1, 4096), false, [](int id, int) {
                 if (id >= 0) { std::cout << id << std::endl; }
                 return true;
             });
@@ -232,22 +259,47 @@ int main(int argc, char ** argv) {
 }
 
 #else
-extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Main_decode(
-        JNIEnv * env, jobject self, jint fd, jintArray ids, jint limit) {
+static void fail(JNIEnv * env, const char * message) {
+    if (!env->ExceptionCheck()) { env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), message); }
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
+        JNIEnv * env, jclass, jint fd, jint threads) {
     try {
+        return reinterpret_cast<jlong>(new engine(fd, threads, 1536));
+    } catch (const std::exception & e) {
+        fail(env, e.what());
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_destroy(JNIEnv *, jclass, jlong ptr) {
+    delete reinterpret_cast<engine *>(ptr);
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
+        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jobject listener) {
+    auto * decoder = reinterpret_cast<engine *>(ptr);
+    try {
+        if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);
         env->GetIntArrayRegion(ids, 0, count, tokens.data());
-        jmethodID callback = env->GetMethodID(env->GetObjectClass(self), "onStep", "(II)Z");
-        if (env->ExceptionCheck()) { return; }
-        run(fd, tokens, limit, 4, std::max(128, int(count + limit)), [&](int id, int step) {
-            const auto more = env->CallBooleanMethod(self, callback, id, step);
-            return !env->ExceptionCheck() && more == JNI_TRUE;
+        if (env->ExceptionCheck()) { return 0; }
+        jmethodID callback = env->GetMethodID(env->GetObjectClass(listener), "onStep", "(II)Z");
+        if (env->ExceptionCheck()) { return 0; }
+        bool aborted = false;
+        int skip = decoder->run(tokens, limit, reuse, [&](int id, int step) {
+            const auto more = env->CallBooleanMethod(listener, callback, id, step);
+            aborted = env->ExceptionCheck() || more != JNI_TRUE;
+            return !aborted;
         });
+        if (aborted) { decoder->processed.clear(); }
+        return skip;
     } catch (const std::exception & e) {
-        if (!env->ExceptionCheck()) {
-            env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
-        }
+        if (decoder) { decoder->processed.clear(); }
+        fail(env, e.what());
+        return 0;
     }
 }
 #endif

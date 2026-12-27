@@ -7,12 +7,42 @@ profile. The rest of llama.cpp is unchanged.
 - 36 layers, 815 tensors. The 26 hybrid blocks use recurrent state and a
   128-token sliding window. The global layer and the 9 MoBA layers use causal
   attention within a single 4,096-token chunk. Longer contexts are rejected.
-- One sequence, one token per step, greedy decoding. Each call starts fresh.
-  No GPU, NPU, batching, multi-chunk routing or conversation history.
-- The APK runs locally with no network permission. It targets ARM64 with
-  dot product instructions, Android API 28+, and four CPU threads. It allows
-  up to 1,024 prompt tokens including chat controls and 512 generated tokens
-  including reasoning. There may be no final answer before the limit.
+- One sequence, one token per step, greedy decoding. The host CLI handles
+  one turn. No GPU, NPU, batching or multi-chunk routing.
+- The offline APK targets ARM64 with dot product instructions, Android API
+  28+ and 1, 2, 3, 4 (default), 5, 6 or 8 CPU threads. It declares no
+  network permission. It uses the same model files as v0.1.
+
+## Android 0.2
+
+The test app installs as **Shinkei 0.2** alongside v0.1. The separate app ID
+`it.kasumi.shinkei.v02` keeps the original installation intact. Reimport
+the seven parts in the new app. Each private copy uses another 3.70 GB.
+
+- **Fast** (default) supplies an empty reasoning section before decoding
+  up to 256 tokens. This prompt technique can affect quality. **Think**
+  opens the reasoning section and waits for the closing delimiter. Its
+  512-token budget includes reasoning. A final answer is not guaranteed.
+- The chat lives in memory for the activity lifetime. The latest whole
+  turns that fit into 1,024 input tokens are included with the new question.
+  Stopped, truncated and empty answers are excluded, as is private reasoning.
+  **Nuova chat** clears the visible transcript and conversation context.
+- A single worker owns the memory mapping, graph, reusable buffers and CPU
+  pool. The engine is released on teardown, model replacement, thread count
+  change at next use or idle memory pressure. Mapped pages may be evicted.
+  Recurrent and KV state are reused only when every processed ID matches
+  a strict prefix of the next prompt. Otherwise both are reset.
+- **Benchmark × 3** runs the same Italian arithmetic prompt three times,
+  resetting state before each 32-token Think trial. The transcript is
+  preserved. Use **Copia risultati** to copy just the diagnostic report.
+  Change thread count manually to compare runs under similar conditions.
+- Throughput measures intervals between generated token callbacks, excluding
+  the first token. The trial timer includes prompt evaluation. Chat also
+  shows preparation, elapsed time to first displayable text, total time,
+  first generated token and prefix reuse. These are elapsed wall times.
+  The temperature reading comes from the battery. Android system thermal
+  status (API 29+), app PSS and available system RAM are separate samples.
+  The app reports unavailable counters as n.d.
 
 ## Build and test on Linux
 
@@ -78,6 +108,9 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
+To reuse the v0.1 vocabulary, supply the verified `vocab.bin` asset in place
+of tokenizer.json. The script checks its pinned SHA-256 digest.
+
 Select a local, seekable GGUF or select all seven parts together in Android's
 file picker. The app sorts the parts by suffix and checks SHA-256 before
 publishing the joined file in private storage. Keep about 8 GB of free storage
@@ -93,6 +126,27 @@ java -cp build/test-java it.kasumi.shinkei.CheckParts build/joined.gguf \
   "$(sha256sum think.gguf | cut -d' ' -f1)" think.gguf.part0?
 cmp think.gguf build/joined.gguf
 ```
+
+### Host JVM tests
+
+Run from this directory on Linux with JDK headers, the model and its
+vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
+
+```sh
+cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
+cmake --build jni --target shinkei-ggml -j 4
+c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
+javac -d jni mobile/{Bpe,Conversation,Engine}.java mobile/tests/{CheckConversation,CheckEngine}.java
+python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
+java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckEngine jni/vocab.bin <think.gguf
+```
+
+The JVM smoke test checks greedy answers for the pinned model. Quantization
+or backend changes can alter exact wording. It exercises prefix reuse, reset,
+cancellation, three independent 32-token trials and switching to two threads.
+The 0.2 x86-64 run returned 8 for the first addition and 9 after a follow-up
+that reused 27 tokens. The Android v0.2 APK still needs a device test.
 
 ### Verification
 
@@ -231,8 +285,7 @@ and [the recurrent kernel](https://github.com/BICLab/SpikingBrain2.0/blob/025611
 For [rsft_config.json](https://github.com/BICLab/SpikingBrain2.0/blob/02561132682c2a66925bb0df9f6a1d3f9e816723/spb2/configs/rsft_config.json),
 one sequence uses 26 × 5 × 32 × 128 × 128 FP32 elements = 260 MiB.
 The current FP32 KV cache uses 8192 × (10C + 26 × 128) bytes, where
-C is the allocated context capacity. The app allocates at least 128 slots
-and at most 1,536. The CLI allows up to 4,096.
+C is the allocated context capacity. The app allocates 1,536 slots. The CLI allows up to 4,096.
 
 | Capacity | Recurrent | KV | Combined |
 |---:|---:|---:|---:|
