@@ -1,4 +1,4 @@
-Kasumi Shinkei 0.2, experimental CPU inference example for SpikingBrain 2.0 Think.
+Kasumi Shinkei 0.2.1, experimental CPU inference example for SpikingBrain 2.0 Think.
 The accompanying model is a modified copy of Panyuqi/SpikingBrain-2.0-think
 (https://www.modelscope.cn/models/Panyuqi/SpikingBrain-2.0-think).
 Changes: BF16 weights converted to mixed precision and a custom GGUF profile,

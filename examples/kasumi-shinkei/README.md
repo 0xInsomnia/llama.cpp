@@ -13,12 +13,20 @@ profile. The rest of llama.cpp is unchanged.
   28+ and 1, 2, 3, 4 (default), 5, 6 or 8 CPU threads. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.2
+## Android 0.2.1
 
-The test app installs as **Shinkei 0.2** alongside v0.1. The separate app ID
-`it.kasumi.shinkei.v02` keeps the original installation intact. Reimport
-the seven parts in the new app. Each private copy uses another 3.70 GB.
+This APK updates v0.2 in place when signed with the same key. Keep your
+signing key backed up outside Git. The app ID remains `it.kasumi.shinkei.v02`.
+Version 0.1 used a separate private directory and has no export interface.
 
+- **Importa le 7 parti o un GGUF** opens an existing local model directly.
+  Selecting all seven parts prompts for a new file in the system picker.
+  Use Documents in local storage and keep the resulting GGUF for future
+  installations. Only one joined copy is needed.
+- **Esporta GGUF** is available for a private v0.2 installation. This copies
+  the file into a user-selected document, verifies it and switches to that
+  document. The original private copy is preserved. Neither feature grants
+  access to the private directory of another application.
 - **Fast** (default) supplies an empty reasoning section before decoding
   up to 256 tokens. This prompt technique can affect quality. **Think**
   opens the reasoning section and waits for the closing delimiter. Its
@@ -111,12 +119,15 @@ bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf 
 To reuse the v0.1 vocabulary, supply the verified `vocab.bin` asset in place
 of tokenizer.json. The script checks its pinned SHA-256 digest.
 
-Select a local, seekable GGUF or select all seven parts together in Android's
-file picker. The app sorts the parts by suffix and checks SHA-256 before
-publishing the joined file in private storage. Keep about 8 GB of free storage
-before downloading. After a successful import the parts may be deleted.
-Uninstalling the app deletes its private copy. For a single GGUF keep the
-selected file in place. To test the import path on Linux with fresh filenames:
+Choose a local, seekable document. When importing multiple parts, the app
+sorts them by suffix and streams them into an ACTION_CREATE_DOCUMENT file.
+It checks the size and SHA-256 during transfer and reads the document back
+before switching models. It requests a persistent read grant. After a
+reinstall or grant revocation, pick the same GGUF again. Allow 3.71 GB
+free in addition to the parts or the private source. Do not remove any
+source files before the new model is verified and tested.
+
+To test the import path on Linux with fresh filenames:
 
 ```sh
 split -b 505M -d -a 2 --numeric-suffixes=1 think.gguf think.gguf.part

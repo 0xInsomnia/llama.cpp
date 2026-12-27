@@ -18,7 +18,9 @@ import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.io.*;
-import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -40,8 +42,8 @@ public final class Main extends Activity {
     private LinearLayout feed;
     private ScrollView scroll;
     private EditText prompt;
-    private TextView status,meters;
-    private Button select,send,direct,reason,cores,bench,clear;
+    private TextView status,meters,storage;
+    private Button export,select,send,direct,reason,cores,bench,clear;
 
     private int dp(int px) { return Math.round(px*getResources().getDisplayMetrics().density); }
     private GradientDrawable surface(int color) {
@@ -89,6 +91,7 @@ public final class Main extends Activity {
         prefs=getPreferences(MODE_PRIVATE);
         String saved=prefs.getString("model",null);
         if (saved!=null) model=Uri.parse(saved);
+        if (bundle!=null) pendingParts=bundle.getParcelableArrayList("pendingParts");
         threads=prefs.getInt("threads",4);
 
         LinearLayout page=box(LinearLayout.VERTICAL);
@@ -113,9 +116,13 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("0.2   /   SpikingBrain 2.0   ·   5B   ·   CPU locale",13,LILAC),2);
+        add(feed,label("0.2.1   /   SpikingBrain 2.0   ·   5B   ·   CPU locale",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
+        export=button("Esporta GGUF");
+        export.setOnClickListener(v->saveAs(EXPORT));
+        add(feed,export,8);
+        storage=label("",13,MUTED); add(feed,storage,6);
         meters=label("",13,GREEN);
         add(feed,meters,10);
         LinearLayout tests=box(LinearLayout.HORIZONTAL);
@@ -152,8 +159,8 @@ public final class Main extends Activity {
                         " thread. La cronologia resta intatta. Puoi fermare la prova in ogni momento.")
             .setNegativeButton("Annulla",null).setPositiveButton("Avvia",(d,w)->launch(null)).show());
         select.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),1));
+            .putExtra(Intent.EXTRA_LOCAL_ONLY,true).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),PICK));
         send.setOnClickListener(v->{
             if (running) { stopped=true; send.setEnabled(false); status.setText("Arresto…"); return; }
             String q=prompt.getText().toString().trim();
@@ -186,19 +193,24 @@ public final class Main extends Activity {
         if (controls==0) controls=feed.getChildCount();
         select.setText(model==null ? "Importa le 7 parti o un GGUF" : "Modello selezionato  ·  Cambia");
         paint(select,model==null);
-        status.setText(model==null ? "Seleziona insieme le 7 parti. Servono altri 3,71 GB liberi." :
+        boolean legacy=privateModel().isFile() && (model==null || "file".equals(model.getScheme()));
+        export.setVisibility(legacy ? View.VISIBLE : View.GONE);
+        storage.setText(legacy ? "Copia privata della 0.2. Esportala in Documenti per riutilizzarla anche dopo la disinstallazione." :
+                        model==null ? "Apri un GGUF già salvato oppure crea un file unico dalle sette parti." :
+                        "Modello esterno · Conserva il GGUF sul telefono.");
+        status.setText(model==null ? "Per unire le parti servono altri 3,71 GB liberi." :
                        "Pronta · Verifica al primo utilizzo");
         idle();
     }
     private void busy() {
         stopped=false; running=true;
-        for (View v:new View[]{select,clear,cores,bench,direct,reason,prompt}) v.setEnabled(false);
+        for (View v:new View[]{export,select,clear,cores,bench,direct,reason,prompt}) v.setEnabled(false);
         send.setText("Stop"); send.setEnabled(true); send.setAlpha(1);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void idle() {
         running=false;
-        for (View v:new View[]{select,clear,cores,direct,reason,prompt}) v.setEnabled(true);
+        for (View v:new View[]{export,select,clear,cores,direct,reason,prompt}) v.setEnabled(true);
         send.setEnabled(model!=null); send.setAlpha(model==null ? 0.5f : 1f);
         bench.setEnabled(model!=null); bench.setAlpha(model==null ? 0.5f : 1f);
         send.setText("Invia"); getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -215,80 +227,159 @@ public final class Main extends Activity {
         runOnUiThread(()->meters.setText(value));
         return value;
     }
-    @Override protected void onActivityResult(int request, int result, Intent data) {
+    private static final int PICK=1, JOIN=2, EXPORT=3;
+    private static final String NAME="Kasumi-Shinkei-Think-5B-Q4K.gguf";
+    private ArrayList<Uri> pendingParts;
+
+    private File privateModel() { return new File(getFilesDir(),"think.gguf"); }
+
+    private void saveAs(int request) {
+        Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+            .putExtra(Intent.EXTRA_LOCAL_ONLY,true).putExtra(Intent.EXTRA_TITLE,NAME)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|
+                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(save,request);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (pendingParts!=null) state.putParcelableArrayList("pendingParts",pendingParts);
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if (request!=1 || result!=RESULT_OK || data==null || running) return;
-        ClipData clip=data.getClipData();
-        if (clip!=null && clip.getItemCount()>1) {
-            if (clip.getItemCount()!=7) { status.setText("Seleziona tutte e 7 le parti insieme."); return; }
-            busy(); status.setText("Importazione…");
-            worker.execute(()->assemble(clip));
+        if (running) return;
+        ArrayList<Uri> parts=pendingParts;
+        pendingParts=null;
+        if (result!=RESULT_OK || data==null) {
+            if (request==JOIN || request==EXPORT) status.setText("Salvataggio annullato. Modello invariato.");
             return;
         }
-        if (data.getData()==null) return;
-        if (!"content".equals(data.getData().getScheme())) return;
-        model=data.getData();
-        try { getContentResolver().takePersistableUriPermission(model,Intent.FLAG_GRANT_READ_URI_PERMISSION); }
-        catch (SecurityException ignored) { /* Reopen with the picker next time. */ }
-        prefs.edit().putString("model",model.toString()).apply();
-        worker.execute(()->{ engine.close(); checked=null; }); resetChat(); ready();
+        ClipData clip=data.getClipData();
+        if (request==PICK && clip!=null && clip.getItemCount()>1) {
+            if (clip.getItemCount()!=7) { status.setText("Seleziona tutte e 7 le parti insieme."); return; }
+            ArrayList<Uri> selected=new ArrayList<>();
+            for (int i=0;i<7;i++) {
+                Uri part=clip.getItemAt(i).getUri();
+                if (part==null || !"content".equals(part.getScheme()) || selected.contains(part)) {
+                    status.setText("Scegli sette parti diverse."); return;
+                }
+                selected.add(part);
+            }
+            new AlertDialog.Builder(this).setTitle("Crea un solo modello")
+                .setMessage("Salva il GGUF in Documenti sul telefono. Servono 3,71 GB liberi. Dopo la verifica potrai riusarlo anche con una nuova installazione.")
+                .setNegativeButton("Annulla",null)
+                .setPositiveButton("Salva GGUF",(d,w)->{ pendingParts=selected; saveAs(JOIN); }).show();
+            return;
+        }
+        Uri uri=data.getData();
+        if (uri==null && clip!=null && clip.getItemCount()==1) uri=clip.getItemAt(0).getUri();
+        if (uri==null || !"content".equals(uri.getScheme())) return;
+        if (request!=PICK && request!=JOIN && request!=EXPORT) return;
+        if (request==JOIN && (parts==null || parts.size()!=7 || parts.contains(uri))) {
+            status.setText("Riseleziona le sette parti."); return;
+        }
+        if (request!=PICK && uri.equals(model)) { status.setText("Scegli un nuovo file."); return; }
+        final Uri target=uri;
+        busy(); status.setText("Preparazione…");
+        worker.execute(()->importModel(request,target,parts));
     }
+
     private String expected() throws IOException {
         try (BufferedReader r=new BufferedReader(new InputStreamReader(getAssets().open("model.sha256")))) {
             return r.readLine().trim();
         }
     }
-    private void assemble(ClipData clip) {
-        try {
-            Map<Integer,Parts.Source> parts=new HashMap<>();
-            for (int i=0;i<clip.getItemCount();i++) {
-                Uri uri=clip.getItemAt(i).getUri();
-                if (uri==null || !"content".equals(uri.getScheme())) throw new IOException("Selezione non valida.");
-                try (Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
-                    if (c==null || !c.moveToFirst()) throw new IOException("Nome file mancante.");
-                    Parts.add(parts,c.getString(0),()->getContentResolver().openInputStream(uri));
-                }
-            }
-            File dest=new File(getFilesDir(),"think.gguf");
-            // A killed process may leave a partial import in private storage.
-            File[] leftovers=getFilesDir().listFiles((dir,n)->n.startsWith("assembling-") && n.endsWith(".tmp"));
-            if (leftovers!=null) for (File old : leftovers) old.delete();
-            long size;
-            try (DataInputStream in=new DataInputStream(getAssets().open("model.size"))) {
-                size=in.readLong();
-            }
-            long[] last={-1};
-            Parts.copy(parts,dest,size,expected(),total->{
-                long percent=total*100/size;
-                if (percent!=last[0]) { last[0]=percent; progress("Importazione e verifica · "+percent+"%"); }
-                return !stopped;
-            });
-            engine.close(); model=Uri.fromFile(dest); checked=model;
-            prefs.edit().putString("model",model.toString()).apply();
-            runOnUiThread(()->{
-                resetChat(); ready(); status.setText("Modello verificato · Pronta");
-            });
-        } catch (Exception e) { progress("Errore · "+e.getMessage()); }
-        finally { finishWork(); }
+
+    private long size() throws IOException {
+        try (DataInputStream in=new DataInputStream(getAssets().open("model.size"))) {
+            return in.readLong();
+        }
     }
-    private void verify() throws Exception {
-        if (model.equals(checked)) return;
-        MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        try (InputStream f=getContentResolver().openInputStream(model)) {
-            byte[] buf = new byte[1024*1024];
-            long total=0, shown=-1; int n;
-            while (!stopped && (n=f.read(buf))>0) {
-                hash.update(buf,0,n); total+=n;
-                if ((total>>27)!=shown) {
-                    shown=total>>27;
-                    progress("Verifica del modello · "+(total>>20)+" MiB");
-                }
+
+    private List<Parts.Source> sources(ArrayList<Uri> selected) throws IOException {
+        Map<Integer,Parts.Source> inputs=new HashMap<>();
+        for (Uri part:selected) {
+            try (Cursor c=getContentResolver().query(part,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
+                if (c==null || !c.moveToFirst()) throw new IOException("Nome file mancante.");
+                Parts.add(inputs,c.getString(0),()->getContentResolver().openInputStream(part));
             }
         }
-        if (stopped) return;
-        if (!Parts.hex(hash.digest()).equals(expected()))
-            throw new IOException("File incompleto. Per le parti seleziona tutti e 7 i file insieme.");
-        checked=model;
+        return Parts.ordered(inputs);
+    }
+
+    private Parts.Monitor monitor(String label,long length) {
+        long[] last={-1};
+        return total->{
+            long percent=total*100/length;
+            if (percent!=last[0]) { last[0]=percent; progress(label+" · "+percent+"%"); }
+            return !stopped;
+        };
+    }
+
+    private void verifyFile(Uri uri) throws Exception {
+        long length=size();
+        try (ParcelFileDescriptor file=getContentResolver().openFileDescriptor(uri,"r")) {
+            if (file==null || file.getStatSize()!=length)
+                throw new IOException("Seleziona il GGUF locale completo o tutte le 7 parti insieme.");
+        }
+        Parts.Source input=()->getContentResolver().openInputStream(uri);
+        Parts.transfer(Collections.singletonList(input),null,length,expected(),monitor("Verifica GGUF",length));
+    }
+
+    private void verify() throws Exception {
+        if (model.equals(checked)) return;
+        verifyFile(model);
+        if (!stopped) checked=model;
+    }
+
+    private void importModel(int request,Uri target,ArrayList<Uri> parts) {
+        boolean created=false;
+        try {
+            if (request!=PICK) {
+                List<Parts.Source> inputs;
+                if (request==EXPORT) {
+                    inputs=Collections.singletonList(()->new FileInputStream(privateModel()));
+                } else inputs=sources(parts);
+                long length=size();
+                // ACTION_CREATE_DOCUMENT creates a new file. Refuse nonempty
+                // destinations before writing and never delete any input.
+                ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(target,"rw");
+                if (fd==null) throw new IOException("Scegli Documenti nella memoria interna.");
+                try (ParcelFileDescriptor.AutoCloseOutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
+                    if (fd.getStatSize()!=0) throw new IOException("Scegli un nuovo file locale vuoto.");
+                    created=true;
+                    Parts.transfer(inputs,out,length,expected(),monitor("Scrittura GGUF",length));
+                    out.getFD().sync();
+                }
+            }
+            // Read the saved bytes back before switching away from a working model.
+            verifyFile(target);
+            if (stopped) throw new InterruptedIOException("Annullato");
+            created=false;
+            boolean persisted=true;
+            try { getContentResolver().takePersistableUriPermission(target,Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (SecurityException e) { persisted=false; }
+            boolean saved=persisted && prefs.edit().putString("model",target.toString()).commit();
+            engine.close();
+            model=target; checked=target;
+            String message=saved ? "GGUF verificato · Conserva questo file per le prossime versioni." :
+                    "GGUF verificato · Riseleziona il file al prossimo avvio.";
+            runOnUiThread(()->{
+                resetChat(); ready(); status.setText(message);
+            });
+        } catch (Exception e) {
+            String detail=stopped ? "Interrotto" : "Errore · "+e.getMessage();
+            if (created) {
+                // Only an empty document created by this request is eligible.
+                try {
+                    if (!android.provider.DocumentsContract.deleteDocument(getContentResolver(),target))
+                        detail+=" · Elimina il GGUF incompleto.";
+                } catch (Exception ignored) { detail+=" · Elimina il GGUF incompleto."; }
+            }
+            progress(detail);
+        } finally { finishWork(); }
     }
     private void bottom() { scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN)); }
     private void update(TextView view,String text) {
