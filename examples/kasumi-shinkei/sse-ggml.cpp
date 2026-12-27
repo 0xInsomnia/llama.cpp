@@ -1,0 +1,73 @@
+#include "sse-ggml.h"
+
+#include <cmath>
+
+namespace shinkei {
+namespace {
+constexpr int D = 128, H = 32, N = D * H, B = D * N;
+constexpr int active = 3;
+
+void require_shape(ggml_tensor * x, int d0, int d1 = 1, int d2 = 1, int d3 = 1) {
+    GGML_ASSERT(x && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x));
+    GGML_ASSERT(x->ne[0] == d0 && x->ne[1] == d1 && x->ne[2] == d2 && x->ne[3] == d3);
+}
+} // namespace
+
+result build_step(ggml_context * ctx, const inputs & in) {
+    require_shape(in.q, D, H, 2);
+    require_shape(in.k, D, H, 2);
+    require_shape(in.v, D, H);
+    require_shape(in.g, H, 2);
+    require_shape(in.beta, H, 2);
+    require_shape(in.logits, 4);
+    require_shape(in.state, D, D, H, 5);
+
+    // The router is shared by all heads. Keep the original four-way softmax
+    // probabilities: there is no second softmax after selecting two banks.
+    auto * prob = ggml_soft_max(ctx, in.logits);
+    auto * top = ggml_argsort_top_k(ctx, prob, 2);
+    // Build constants as graph ops so the caller may defer allocation.
+    auto * numbers = ggml_arange(ctx, 0.0f, 5.0f, 1.0f);
+    auto * indices = ggml_cast(ctx, numbers, GGML_TYPE_I32);
+    auto * zero = ggml_view_1d(ctx, indices, 1, 0);
+    auto * ids = ggml_view_2d(ctx, indices, 1, 4, sizeof(int32_t), sizeof(int32_t));
+    auto * routed = ggml_get_rows(ctx, ids, top);
+    auto * banks = ggml_concat(ctx, zero, ggml_reshape_1d(ctx, routed, 2), 0);
+    auto * one = ggml_view_1d(ctx, numbers, 1, sizeof(float));
+    auto * weights = ggml_get_rows(ctx, ggml_reshape_2d(ctx, prob, 1, 4), top);
+    weights = ggml_concat(ctx, one, weights, 1);
+    weights = ggml_reshape_4d(ctx, weights, 1, 1, 1, active);
+
+    // Pack the active banks as three independent one-token sequences.
+    // Projection indices [0,1,1] select the shared path once and routed path twice.
+    auto * paths = ggml_concat(ctx, ggml_view_1d(ctx, indices, 2, 0),
+                             ggml_view_1d(ctx, indices, 1, sizeof(int32_t)), 0);
+    auto pack = [&](ggml_tensor * x, int width) {
+        auto * rows = ggml_get_rows(ctx, ggml_reshape_2d(ctx, x, width * H, 2), paths);
+        return ggml_reshape_4d(ctx, rows, width, H, 1, active);
+    };
+    auto normalized = [&](ggml_tensor * x) {
+        auto * weighted = ggml_mul(ctx, pack(x, D), weights);
+        // x / sqrt(sum(x^2) + eps). GGML l2_norm clamps the denominator
+        // instead, which changes weakly routed heads.
+        auto * rms = ggml_rms_norm(ctx, weighted, 1e-6f / D);
+        return ggml_scale(ctx, rms, 1.0f / std::sqrt(float(D)));
+    };
+    auto * all = ggml_reshape_2d(ctx, in.state, B, 5);
+    auto * selected = ggml_reshape_4d(ctx, ggml_get_rows(ctx, all, banks), D, D, H, active);
+    auto * v = ggml_repeat_4d(ctx, in.v, D, H, 1, active);
+    auto * packed = ggml_gated_delta_net_ext(ctx, normalized(in.q), normalized(in.k), v,
+            pack(in.g, 1), pack(in.beta, 1), selected, nullptr, nullptr, nullptr, nullptr, false);
+
+    // GDN packs all three outputs first, then three transposed state banks.
+    // Keep that native layout across tokens to avoid full-state transposes.
+    auto * out = ggml_view_2d(ctx, packed, D, H, D * sizeof(float), 0);
+    for (int i = 1; i < active; ++i) {
+        auto * part = ggml_view_2d(ctx, packed, D, H, D * sizeof(float), i * N * sizeof(float));
+        out = ggml_add(ctx, out, part);
+    }
+    auto * next = ggml_view_2d(ctx, packed, B, active, B * sizeof(float), active * N * sizeof(float));
+    auto * updated = ggml_set_rows(ctx, all, next, banks);
+    return {out, ggml_reshape_4d(ctx, updated, D, D, H, 5), banks};
+}
+} // namespace shinkei
