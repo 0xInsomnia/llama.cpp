@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.10 · Shinkei Lab
+## Android 0.11 · Shinkei Lab
 
-Version code 11 supports two installation paths. Use
+Version code 12 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.9.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.10.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -26,11 +26,37 @@ With the flag unset the development build retains the separate
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
 
+### First-person dialogue and style comparison
+
+Open **Stile**, select **Scena** and review the exact Italian instruction
+before activating it. This optional style asks for a single line from an
+adult protagonist in first person. It never inserts answers or removes
+refusals. At high strengths the adapter may produce intimate language
+during an unrelated scene, lose the role or repeat itself.
+
+The regular chat and scene have separate in-memory histories. The screen
+shows both and labels each reply. **Stile → Torna alla chat** resumes the
+regular context and restores the previous style, including custom instructions.
+**Nuova chat** clears both histories. Each mode has an independent LoRA
+switch and level. The new scene control starts off with the slider at 1.00.
+Switching back restores the regular LoRA settings. The current mode persists
+separately from the 0.10 preferences. On upgrade, the regular chat stays selected.
+
+To compare styles, use Fast on CPU with the original weights and type a
+message without sending it. Open **LoRA IT 0.1**, set a slider value and
+tap **Confronta Libera e Scena**. The test uses this value for both fresh
+sessions, regardless of the switch. It leaves the draft, histories, saved
+style and saved slider untouched. At zero the test needs no adapter.
+The other comparison still runs three strengths in the selected style.
+All trials use greedy decoding with a limit of 96 tokens each. The report
+identifies the styles and levels without including the draft or custom
+instructions. Standard benchmarks and **Test capacità** exclude Scena.
+
 ### Optional Italian output LoRA
 
-The 0.10 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
-enable **Attiva nella chat**, choose a strength from 0 to 1 in steps
-of 0.01 and tap **Salva**. The switch starts off. Both controls persist
+The 0.11 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
+from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
 Think, Vulkan and either INT8 profile pause the adapter. Standard benchmarks
 and **Test capacità** always run without it. The style setting is independent.
@@ -68,11 +94,12 @@ Append `free` after the adapter argument to check the Libera style.
 
 ```sh
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLora jni/vocab.bin "$SHINKEI_LORA_FILE" <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jni/vocab.bin "$SHINKEI_LORA_FILE" <think.gguf
 ```
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.10. It adds a short
+**Stile · Libera** is the initial chat setting in 0.11. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -468,8 +495,14 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
+The 0.11 APK reuses the already stripped arm64 library from 0.10.
+When the exact original native binary is available, set
+`SHINKEI_REUSE_NATIVE_010=1` and pass that file as the first argument
+to the packaging script. This checks its SHA-256 and skips the NDK strip
+step. Leave the variable unset when compiling the library from source.
+
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.10 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.11 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -516,6 +549,7 @@ java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
 python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
+java -cp jni it.kasumi.shinkei.CheckScene jni/vocab.bin
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLab jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAbility jni/vocab.bin free <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLocalWeights jni/vocab.bin "$(sha256sum think.gguf | cut -d' ' -f1)" <think.gguf
@@ -542,7 +576,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.10 runtime stability must be measured on the device.
+0.11 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

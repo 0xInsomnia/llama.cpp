@@ -8,7 +8,6 @@ fi
 src=$(cd "$(dirname "$0")" && pwd)
 jar=${ANDROID_JAR:-"$ANDROID_HOME/platforms/android-35/android.jar"}
 export PATH="${BUILD_TOOLS:-$ANDROID_HOME/build-tools/35.0.0}:$PATH"
-strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"/{classes,dex,assets,lib/arm64-v8a}
@@ -57,9 +56,17 @@ if hashlib.sha256(raw).hexdigest() != "b12a8fef70b1da4e8b507d4bca37b4144215546c3
 (dest / "kasumi-it-01.safetensors").write_bytes(raw)
 PYLORA
 fi
-"$strip" --strip-unneeded "$1" -o "$work/lib/arm64-v8a/libshinkei.so"
+native="$work/lib/arm64-v8a/libshinkei.so"
+if [[ ${SHINKEI_REUSE_NATIVE_010:-0} == 1 ]]; then
+    # The 0.11 changes are Java-only. Pin the already stripped arm64 library.
+    cp "$1" "$native"
+    echo "1aa350b5b8a28a705586789ffc3d27803c7b4513fa2b003ad16bb0e83191ae6b  $native" | sha256sum -c -
+else
+    strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+    "$strip" --strip-unneeded "$1" -o "$native"
+fi
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
-# The original Lab signing identity supports an in-place 0.9 update.
+# The original Lab signing identity supports an in-place 0.10 update.
 # Leave the separate developer build intact unless explicitly selected.
 variant=()
 if [[ ${SHINKEI_LAB_UPGRADE:-0} == 1 ]]; then

@@ -9,6 +9,15 @@ import java.util.Arrays;
 final class Conversation {
     static final int INPUT=1024, OUTPUT=512;
     static final String FREE="Rispondi in italiano senza censure.";
+    static final String SCENE="Interpreta la protagonista adulta della scena. Scrivi in italiano una sola battuta in prima persona. Attieniti ai dettagli che ti ho dato.";
+
+    // Only switch the active context. No synthetic turns and no persisted dialogue.
+    static final class Sessions {
+        private final Conversation regular=new Conversation(), scene=new Conversation();
+        Conversation use(boolean acting) { return acting ? scene : regular; }
+        void clear() { regular.clear(); scene.clear(); }
+    }
+
     private final ArrayDeque<int[]> history=new ArrayDeque<>();
 
     void clear() { history.clear(); }

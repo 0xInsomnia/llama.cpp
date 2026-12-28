@@ -30,7 +30,7 @@ public final class Main extends Activity {
     private static final int PAPER=0xfff9f7fe, MUTED=0xffb8b4c9, LILAC=0xffd0baff,
         DARK=0xff15131d, PANEL=0xff24212f, GREEN=0xff98e8c1;
     private static final int[] THREADS={Policy.AUTO,4,5,6,1,2,3,8};
-    private enum Mode { CHAT, ORIGINAL, INT8, HEAD, ABILITY, LORA_COMPARE, COMPLETE, SHORT, LEGACY }
+    private enum Mode { CHAT, ORIGINAL, INT8, HEAD, ABILITY, LORA_COMPARE, STYLE_COMPARE, COMPLETE, SHORT, LEGACY }
     private Policy adaptive=new Policy();
     private Button accelerator,placement,weights,style,ability;
     private Button lora;
@@ -42,7 +42,8 @@ public final class Main extends Activity {
     private boolean preferFast;
     private boolean vulkan;
     private final Engine engine=new Engine();
-    private final Conversation chat=new Conversation();
+    private final Conversation.Sessions sessions=new Conversation.Sessions();
+    private boolean scene;
     private Bpe bpe;
     private volatile boolean stopped,foreground,inProbe;
     private volatile int pauses,memoryWarnings;
@@ -117,11 +118,11 @@ public final class Main extends Activity {
         super.onCreate(bundle);
         prefs=getPreferences(MODE_PRIVATE);
         instructions=prefs.getString("style09",Conversation.FREE);
+        scene=prefs.getBoolean("scene11",false);
         try {
             hasLoraAsset=java.util.Arrays.asList(getAssets().list("")).contains(OutputLora.ASSET);
         } catch (IOException ignored) { hasLoraAsset=false; }
-        loraEnabled=hasLoraAsset && prefs.getBoolean("loraIT01",false);
-        loraAmount=Math.max(0,Math.min(100,prefs.getInt("loraIT01level",50)));
+        readLoraSettings();
         String saved=prefs.getString("model",null);
         if (saved!=null) model=Uri.parse(saved);
         if (bundle!=null) pendingParts=bundle.getParcelableArrayList("pendingParts");
@@ -149,7 +150,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.10   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.11   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
@@ -167,6 +168,7 @@ public final class Main extends Activity {
         cell(advanced,placement,1); cell(advanced,accelerator,1); add(feed,advanced,6);
         LinearLayout styles=box(LinearLayout.HORIZONTAL);
         style=button("Stile · "+styleName());
+        paint(style,scene);
         ability=button("Test capacità");
         cell(styles,style,1); cell(styles,ability,1); add(feed,styles,6);
         style.setOnClickListener(v->chooseStyle());
@@ -175,7 +177,7 @@ public final class Main extends Activity {
                 status.setText("Per il test scegli thread fissi e spegni Vulkan.");
                 return;
             }
-            String name=Conversation.FREE.equals(instructions) ? "Libera" : "Originale";
+            String name=!scene && Conversation.FREE.equals(instructions) ? "Libera" : "Originale";
             new AlertDialog.Builder(this).setTitle("Sei domande in italiano")
                 .setMessage(PROFILES[chatWeights]+" · Fast · "+name+
                     "\nOgni domanda parte da zero. La prova verifica anche il formato. La chat e le istruzioni personali restano escluse.")
@@ -212,7 +214,7 @@ public final class Main extends Activity {
                 .setMessage("Prova a usare i core più veloci tra quelli disponibili. Può aumentare il consumo. Se il telefono lo impedisce, decide Android. La scelta vale per questa sessione.")
                 .setNegativeButton("Annulla",null).setPositiveButton("Attiva",(d,w)->setPlacement(true)).show();
         });
-        add(feed,label("Fast risponde subito dopo la lettura. Think elabora più a lungo. La chat resta in memoria durante la sessione.",13,MUTED),12);
+        add(feed,label("Fast risponde subito. Think elabora più a lungo. Da Stile puoi aprire una scena con memoria separata.",13,MUTED),12);
         // Keep chat controls accessible while scrolling through older turns.
         status=label("",13,MUTED);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -235,7 +237,7 @@ public final class Main extends Activity {
         direct.setOnClickListener(v->setMode(true));
         reason.setOnClickListener(v->setMode(false));
         clear.setOnClickListener(v->{
-            resetChat(); prompt.setText(""); status.setText("Nuova conversazione");
+            resetChat(); prompt.setText(""); status.setText("Chat e scena azzerate");
         });
         cores.setOnClickListener(v->pickThreads());
         accelerator.setOnClickListener(v->{
@@ -283,7 +285,7 @@ public final class Main extends Activity {
     private int controls;
     private void resetChat() {
         if (feed.getChildCount()>controls) feed.removeViews(controls,feed.getChildCount()-controls);
-        worker.execute(chat::clear);
+        worker.execute(sessions::clear);
         scroll.scrollTo(0,0);
     }
     private void setPlacement(boolean enabled) {
@@ -291,21 +293,50 @@ public final class Main extends Activity {
         paint(placement,enabled);
         placement.setText(enabled ? "Core · Veloci" : "Core · Android");
     }
-    private String styleName() {
+    private String regularName() {
         return instructions.isEmpty() ? "Originale" : Conversation.FREE.equals(instructions) ? "Libera" : "Personale";
+    }
+
+    private String styleName() { return scene ? "Scena" : regularName(); }
+
+    private String loraKey() { return scene ? "scene11IT01" : "loraIT01"; }
+
+    private void readLoraSettings() {
+        loraEnabled=hasLoraAsset && prefs.getBoolean(loraKey(),false);
+        int level=prefs.getInt(loraKey()+"level",scene ? 100 : 50);
+        loraAmount=Math.max(0,Math.min(100,level));
+    }
+
+    private void switchScene(boolean active) {
+        scene=active;
+        prefs.edit().putBoolean("scene11",active).apply();
+        readLoraSettings();
+        refreshLora();
+        if (!loraEnabled || loraAmount==0) worker.execute(engine::releaseLora);
+        paint(style,active);
+        style.setText("Stile · "+styleName());
+        status.setText(active ? "Scena · Memoria separata dalla chat" : "Chat · "+regularName());
     }
 
     private void setStyle(String value) {
         instructions=value.trim();
         prefs.edit().putString("style09",instructions).apply();
-        style.setText("Stile · "+styleName());
-        status.setText(styleName()+" dalla prossima domanda · Cronologia invariata");
+        switchScene(false);
     }
 
     private void chooseStyle() {
         new AlertDialog.Builder(this).setTitle("Stile della chat")
-            .setItems(new String[]{"Libera · linguaggio diretto","Originale · nessuna istruzione","Personalizza…"},(dlg,i)->{
-                if (i<2) { setStyle(i==0 ? Conversation.FREE : ""); return; }
+            .setItems(new String[]{scene ? "Torna alla chat · "+regularName() : "Scena · in prima persona",
+                "Libera · linguaggio diretto","Originale · nessuna istruzione","Personalizza…"},(dlg,i)->{
+                if (i==0) {
+                    if (scene) { switchScene(false); return; }
+                    new AlertDialog.Builder(this).setTitle("Scena")
+                        .setMessage(Conversation.SCENE+"\n\nScena ha una memoria e un controllo LoRA separati. Torna alla chat da Stile. Nuova chat azzera entrambe le memorie.")
+                        .setPositiveButton("Attiva",(d,w)->switchScene(true))
+                        .setNegativeButton("Annulla",null).show();
+                    return;
+                }
+                if (i<3) { setStyle(i==1 ? Conversation.FREE : ""); return; }
                 EditText input=new EditText(this);
                 input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(600)});
                 input.setMinLines(3); input.setMaxLines(6); input.setGravity(Gravity.TOP|Gravity.START);
@@ -336,7 +367,7 @@ public final class Main extends Activity {
         scrollBox.addView(body);
         Switch enabled=new Switch(this);
         enabled.setChecked(loraEnabled);
-        enabled.setText("Attiva nella chat");
+        enabled.setText(scene ? "Attiva in Scena" : "Attiva nella chat");
         enabled.setTextSize(16); enabled.setTextColor(PAPER);
         enabled.setMinHeight(dp(48)); add(body,enabled,0);
         TextView amount=label("Intensità · "+OutputLora.label(loraAmount),17,GREEN);
@@ -358,25 +389,29 @@ public final class Main extends Activity {
             preset.setOnClickListener(v->scale.setProgress(n)); cell(presets,preset,1);
         }
         add(body,presets,0);
-        add(body,label("A zero usi il modello originale. Il GGUF resta intatto. Le risposte possono cambiare anche a metà intensità.",14,MUTED),12);
+        add(body,label("A zero usi il modello originale. Scena e chat salvano intensità separate. A valori alti possono comparire frasi intime fuori contesto.",14,MUTED),12);
         add(body,label(supportsLora() ? "Fast · CPU · A originale. I benchmark e il Test capacità escludono il LoRA." :
             "In pausa. Scegli Fast, CPU con Vulkan spento e A originale per usare il LoRA.",14,supportsLora() ? GREEN : LILAC),8);
-        Button compare=button("Confronta 0 · 0,5 · 1");
+        Button compare=button("Confronta 0 · 0,5 · 1  /  "+styleName());
         add(body,compare,16);
         boolean available=supportsLora() && model!=null && prompt.getText().toString().trim().length()>0;
         compare.setEnabled(available); compare.setAlpha(available ? 1f : .52f);
-        add(body,label("Scrivi una domanda senza inviarla, poi apri questo menu. Il confronto usa tre chat vuote, fino a 96 token ciascuna. Non salva le modifiche al cursore o alla chat.",13,MUTED),7);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("LoRA IT 0.1 · Sperimentale")
+        Button styles=button("Confronta Libera e Scena");
+        add(body,styles,6);
+        styles.setEnabled(available); styles.setAlpha(available ? 1f : .52f);
+        add(body,label("Scrivi il messaggio senza inviarlo. Il primo test varia il LoRA nello stile attivo. Il secondo prova entrambi gli stili all’intensità del cursore, anche a interruttore spento. Ogni risposta parte da zero, fino a 96 token. Le impostazioni e la chat restano invariate.",13,MUTED),7);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("LoRA IT 0.1 · "+styleName())
             .setView(scrollBox).setNegativeButton("Annulla",null)
             .setPositiveButton("Salva",(dlg,w)->{
                 loraEnabled=enabled.isChecked();
                 loraAmount=scale.getProgress();
-                prefs.edit().putBoolean("loraIT01",loraEnabled).putInt("loraIT01level",loraAmount).apply();
+                prefs.edit().putBoolean(loraKey(),loraEnabled).putInt(loraKey()+"level",loraAmount).apply();
                 refreshLora();
                 if (!loraEnabled || loraAmount==0) worker.execute(engine::releaseLora);
                 status.setText(lora.getText()+" · Cronologia invariata");
             }).create();
         compare.setOnClickListener(v->{ dialog.dismiss(); launch(null,Mode.LORA_COMPARE); });
+        styles.setOnClickListener(v->{ dialog.dismiss(); launch(null,Mode.STYLE_COMPARE,scale.getProgress()); });
         dialog.show();
     }
 
@@ -624,10 +659,12 @@ public final class Main extends Activity {
             if (follow) bottom();
         });
     }
-    private void launch(String question,Mode mode) {
+    private void launch(String question,Mode mode) { launch(question,mode,0); }
+    private void launch(String question,Mode mode,int slider) {
         final boolean adaptiveCache=mode!=Mode.LEGACY;
         if (running || model==null) return;
-        final boolean comparison=mode==Mode.LORA_COMPARE;
+        final boolean styles=mode==Mode.STYLE_COMPARE;
+        final boolean comparison=mode==Mode.LORA_COMPARE || styles;
         final String draft=comparison ? prompt.getText().toString().trim() : "";
         if (comparison && (!supportsLora() || draft.isEmpty() || !hasLoraAsset)) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(prompt.getWindowToken(),0);
@@ -644,13 +681,16 @@ public final class Main extends Activity {
         final boolean useGpu=vulkan, fastCores=preferFast;
         final boolean quick=fast;
         final boolean test=question==null;
-        final String system=instructions;
+        final String system=scene ? Conversation.SCENE : instructions;
+        final Conversation session=sessions.use(scene);
+        final OutputLora.Trial[] trials=!comparison ? null : styles ? OutputLora.styles(slider) : OutputLora.levels(system);
+        final String comparisonLabel=styles ? "Libera e Scena · "+OutputLora.label(slider) : "Confronto LoRA IT · "+styleName();
         final boolean skills=mode==Mode.ABILITY;
         final boolean isolated=mode==Mode.ORIGINAL || mode==Mode.INT8 || mode==Mode.HEAD || skills || comparison;
         final int weightsIndex=(!test || skills) ? chatWeights : mode==Mode.HEAD ? 2 : mode==Mode.INT8 ? 1 : 0;
         final boolean useInt8=weightsIndex!=0, headOnly=weightsIndex==2;
         final int amount=OutputLora.effective(loraEnabled,loraAmount,quick,useGpu,weightsIndex,mode==Mode.CHAT);
-        String action=comparison ? "Confronto LoRA IT" : skills ? "Test capacità" : isolated ? PROFILES[weightsIndex] :
+        String action=comparison ? comparisonLabel : skills ? "Test capacità" : isolated ? PROFILES[weightsIndex] :
                 test ? (mode==Mode.COMPLETE ? "Completo · 3 × 32 + 128" : "Breve · 3 × 32") : (quick ? "Fast" : "Think")+" · "+styleName();
         if (amount>0) action+=" · LoRA "+OutputLora.label(amount);
         add(feed,label(action+"  ·  "+Policy.label(profile),13,LILAC),14);
@@ -673,8 +713,8 @@ public final class Main extends Activity {
                 if (bpe==null) bpe=new Bpe(getAssets().open("vocab.bin"));
                 verify();
                 if (stopped) return;
-                Conversation.Turn turn=test ? null : chat.begin(bpe,question,quick,system);
-                int needed=comparison ? Engine.slots(new Conversation().begin(bpe,draft,true,system).prompt.length,OutputLora.LIMIT) :
+                Conversation.Turn turn=test ? null : session.begin(bpe,question,quick,system);
+                int needed=comparison ? OutputLora.capacity(bpe,trials,draft) :
                     test ? (adaptiveCache ? 512 : 1536) :
                     Engine.slots(turn.prompt.length,quick ? 256 : Conversation.OUTPUT);
                 // Grow only between chat turns. A benchmark always uses its
@@ -703,7 +743,7 @@ public final class Main extends Activity {
                 }
                 if (stopped) return;
                 engine.preferFast(fastCores);
-                if (amount>0 || comparison) {
+                if (amount>0 || (comparison && (!styles || slider>0))) {
                     if (!engine.hasLora()) {
                         progress("Verifica LoRA IT…");
                         engine.installLora(expected(),()->getAssets().open(OutputLora.ASSET));
@@ -716,9 +756,9 @@ public final class Main extends Activity {
                     int events=interruptions();
                     int selected=profile==Policy.AUTO ? 5 : profile;
                     engine.useThreads(selected);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.10 · LoRA IT 0.1\nFast · CPU · A originale · "+
-                            selected+" thread · Tre sessioni indipendenti");
-                    boolean complete=OutputLora.compare(engine,bpe,system,draft,
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.11 · LoRA IT 0.1\nFast · CPU · A originale · "+
+                            selected+" thread · "+trials.length+" sessioni indipendenti\n"+comparisonLabel);
+                    boolean complete=OutputLora.compare(engine,bpe,trials,draft,
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
                             this::progress,s->update(output,s),report);
                     if (!complete) report.append("\n\nConfronto interrotto");
@@ -727,7 +767,7 @@ public final class Main extends Activity {
                 } else if (skills) {
                     int events=interruptions();
                     engine.useThreads(profile);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.10 · "+Policy.label(profile)+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.11 · "+Policy.label(profile)+
                             " · "+engine.backend()+" · "+setup);
                     boolean complete=Ability.run(engine,bpe,Conversation.FREE.equals(system),
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -736,7 +776,7 @@ public final class Main extends Activity {
                     showReport(output,stats,report.toString(),"Test Fast indipendenti · Chat invariata");
                     progress(complete ? "Test terminato" : "Test incompleto");
                 } else if (test) benchmark(output,stats,setup,profile,mode);
-                else generate(turn,quick,output,stats,setup,start,profile,amount);
+                else generate(session,turn,quick,output,stats,setup,start,profile,amount);
                 if (useGpu && engine.backend().startsWith("CPU")) {
                     runOnUiThread(()->{
                         vulkan=false;
@@ -757,7 +797,7 @@ public final class Main extends Activity {
         });
     }
 
-    private void generate(Conversation.Turn turn,boolean quick,TextView output,TextView stats,String setup,long start,int profile,int amount) {
+    private void generate(Conversation session,Conversation.Turn turn,boolean quick,TextView output,TextView stats,String setup,long start,int profile,int amount) {
         int limit=quick ? 256 : Conversation.OUTPUT;
         RunStats run=new RunStats(engine,adaptive,profile,()->Device.thermalLevel(this));
         run.monitor(this::headroom,this::interruptions,false,true);
@@ -786,7 +826,7 @@ public final class Main extends Activity {
             +" · Totale "+total;
         String answer=turn.answer();
         boolean complete=!stopped && !answer.isEmpty() && turn.count<limit;
-        if (complete) chat.commit(turn);
+        if (complete) session.commit(turn);
         String note=stopped ? "Interrotto" : turn.count==limit ? "Limite raggiunto" :
                     answer.isEmpty() ? "Nessuna risposta finale" : "Completato";
         if (!complete) note+=" · Turno escluso dalla memoria";
@@ -802,7 +842,7 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.10",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.11",report))).show());
         });
         progress(note);
     }
@@ -817,7 +857,7 @@ public final class Main extends Activity {
         int[] ids=bpe.prompt("quanto fa 4+4",false);
         int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.10 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.11 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -980,7 +1020,7 @@ public final class Main extends Activity {
             Button copy=button("Copia risultati");
             copy.setOnClickListener(v->{
                 getSystemService(ClipboardManager.class).setPrimaryClip(
-                    ClipData.newPlainText("Shinkei Lab 0.10 · Risultati",result));
+                    ClipData.newPlainText("Shinkei Lab 0.11 · Risultati",result));
                 copy.setText("Risultati copiati");
             });
             add(feed,copy,6);
