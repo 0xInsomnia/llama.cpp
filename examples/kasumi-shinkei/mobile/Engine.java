@@ -6,16 +6,28 @@ final class Engine implements AutoCloseable {
     interface Listener {
         boolean onStep(int token, int position);
     }
-    private static native long create(int fd, int threads, boolean vulkan);
+    private static native long create(int fd, int threads, boolean vulkan, int capacity);
     private static native void tune(long ptr, int threads,boolean fast);
     private static native void interrupt(long ptr);
     private static native String placement(long ptr);
     private static native String backend(long ptr);
     private static native long[] counters(long ptr);
+    private static native int readAhead(long ptr);
+    private static native double[] experiment(long ptr);
     private static native void destroy(long ptr);
-    private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, Listener listener);
+    private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, Listener listener);
 
-    private int threads;
+    private int threads,capacity;
+
+    // Include all previous turn IDs and the entire requested output budget.
+    // The final generated token does not have to be fed into the next step.
+    static int slots(int prompt,int limit) {
+        if (prompt<1 || prompt>1024 || limit<1 || limit>512) throw new IllegalArgumentException();
+        int required=prompt+limit-1;
+        return required<=512 ? 512 : required<=1024 ? 1024 : 1536;
+    }
+    int capacity() { return capacity; }
+    boolean fits(int count,boolean vk,int needed) { return ready(count,vk) && capacity>=needed; }
     private boolean gpu,fast;
     private long handle;
 
@@ -25,9 +37,12 @@ final class Engine implements AutoCloseable {
 
     void open(int fd, int count) { open(fd,count,false); }
 
-    void open(int fd,int count,boolean vk) {
+    void open(int fd,int count,boolean vk) { open(fd,count,vk,1536); }
+    void open(int fd,int count,boolean vk,int slots) {
+        if (slots!=512 && slots!=1024 && slots!=1536) throw new IllegalArgumentException();
         close();
-        long next=create(fd,count,vk);
+        long next=create(fd,count,vk,slots);
+        capacity=slots;
         synchronized(this) { handle=next; }
         gpu=vk;
         threads=count;
@@ -39,6 +54,12 @@ final class Engine implements AutoCloseable {
     synchronized void stop() { if (handle!=0) interrupt(handle); }
     String backend() { return backend(handle); }
     long[] counters() { return counters(handle); }
+    int hint() { return readAhead(handle); }
+    double[] spikes() { return experiment(handle); }
+    int trial(int[] prompt,boolean capture,Listener listener) {
+        if (handle==0) throw new IllegalStateException("Motore non disponibile");
+        return decode(handle,prompt,32,false,capture,listener);
+    }
 
     // Warm both graphs and the output projection without retaining a
     // generated answer. Each measured run explicitly disables prefix reuse.
@@ -48,7 +69,7 @@ final class Engine implements AutoCloseable {
 
     int run(int[] prompt, int limit, boolean reuse, Listener listener) {
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,limit,reuse,listener);
+        return decode(handle,prompt,limit,reuse,false,listener);
     }
 
     @Override public void close() {

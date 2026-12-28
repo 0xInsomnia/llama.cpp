@@ -20,6 +20,7 @@
 #include <functional>
 #ifdef SHINKEI_JNI
 #include <jni.h>
+#include "spike-lab.h"
 #endif
 #include <iostream>
 #include <memory>
@@ -151,6 +152,12 @@ struct engine {
     ggml_tensor * features;
     int maximum, requested, active=0;
     int projections=0, gpu_steps=0;
+#ifdef SHINKEI_JNI
+    static_assert(width==lab::cols);
+    bool collect=false;
+    int captured=0;
+    lab::samples_t snapshots{};
+#endif
     std::string backend="CPU";
 #ifdef SHINKEI_VULKAN
     std::unique_ptr<shinkei::vk_head> gpu;
@@ -319,6 +326,12 @@ struct engine {
 
     int project() {
         ++projections;
+#ifdef SHINKEI_JNI
+        // Explicit final benchmark trial only. Never sample ordinary chat.
+        if (collect && projections%8==0 && captured<lab::samples) {
+            std::memcpy(snapshots[captured++].data(),features->data,width*sizeof(float));
+        }
+#endif
         auto * cpu=static_cast<float *>(logits->data);
 #ifdef SHINKEI_VULKAN
         if (gpu) {
@@ -457,9 +470,9 @@ static void fail(JNIEnv * env, const char * message) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
-        JNIEnv * env, jclass, jint fd, jint threads, jboolean vulkan) {
+        JNIEnv * env, jclass, jint fd, jint threads, jboolean vulkan, jint capacity) {
     try {
-        return reinterpret_cast<jlong>(new engine(fd, threads, 1536, vulkan));
+        return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan));
     } catch (const std::exception & e) {
         fail(env, e.what());
         return 0;
@@ -501,6 +514,53 @@ extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_backend(
         JNIEnv * env, jclass, jlong ptr) {
     auto * d=reinterpret_cast<engine *>(ptr);
     return env->NewStringUTF(d ? d->backend.c_str() : "CPU");
+}
+
+// Four early FFN matrices, bounded to 16 MiB each. Advisory only. Never
+// lock memory, perform a synchronous full-file scan or touch document bytes.
+extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_readAhead(
+        JNIEnv *,jclass,jlong ptr) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    int accepted=0;
+#if defined(MADV_WILLNEED)
+    long page=sysconf(_SC_PAGESIZE);
+    if (!d || page<=0) return 0;
+    auto & model=d->model;
+    for (int i=0;i<4 && !d->interrupted.load();i++) {
+        char name[96];
+        std::snprintf(name,sizeof(name),"model.layers.%d.mlp.up_proj.weight",i);
+        auto * w=ggml_get_tensor(model.tensors.get(),name);
+        if (!w) continue;
+        size_t off=static_cast<char *>(w->data)-static_cast<char *>(model.file.ptr);
+        size_t start=off/page*page;
+        size_t bytes=std::min<size_t>(off-start+ggml_nbytes(w),16u<<20);
+        if (start<model.file.size && bytes<=model.file.size-start &&
+            madvise(static_cast<char *>(model.file.ptr)+start,bytes,MADV_WILLNEED)==0)
+            accepted+=int(bytes/1024);
+    }
+#endif
+    return accepted;
+}
+
+// Return aggregate timings and error only. No chat, feature vectors or raw
+// model outputs cross the JNI boundary for the experiment.
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_experiment(
+        JNIEnv * env,jclass,jlong ptr) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (!d || d->captured!=lab::samples) return nullptr;
+    d->captured=0;
+    try {
+        auto r=lab::measure(d->logits->src[0],d->snapshots,d->interrupted);
+        d->snapshots={};
+        jdouble values[]={r.q6_us,r.int8_us,r.spike_us,r.inactive,r.relative_error,r.setup_ms};
+        auto result=env->NewDoubleArray(6);
+        if (result) env->SetDoubleArrayRegion(result,0,6,values);
+        return result;
+    } catch (const std::exception & e) {
+        d->snapshots={};
+        fail(env,e.what());
+        return nullptr;
+    }
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
@@ -548,11 +608,13 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
-        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jobject listener) {
+        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jboolean collect, jobject listener) {
     auto * decoder = reinterpret_cast<engine *>(ptr);
     try {
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
         decoder->interrupted.store(false,std::memory_order_relaxed);
+        decoder->collect=collect && !reuse && limit==32;
+        decoder->captured=0;
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);
         env->GetIntArrayRegion(ids, 0, count, tokens.data());
@@ -565,11 +627,14 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
             aborted = env->ExceptionCheck() || more != JNI_TRUE;
             return !aborted;
         });
-        if (aborted) { decoder->processed.clear(); }
+        decoder->collect=false;
+        if (aborted) { decoder->processed.clear(); decoder->captured=0; }
         return skip;
     } catch (const std::exception & e) {
         if (decoder) {
             decoder->processed.clear();
+            decoder->captured=0;
+            decoder->collect=false;
             if (decoder->interrupted.load(std::memory_order_relaxed)) return 0;
         }
         fail(env, e.what());

@@ -32,6 +32,15 @@ final class Device {
         return "Batteria "+battery+" · Stato termico "+thermal+"\n"+mem;
     }
 
+    // RAM above Android's low-memory threshold. Unknown inhibits hints.
+    static int headroom(Context context) {
+        try {
+            ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
+            context.getSystemService(ActivityManager.class).getMemoryInfo(info);
+            return info.lowMemory ? 0 : (int)(Math.max(0L,info.availMem-info.threshold)/1048576L);
+        } catch (RuntimeException ignored) { return -1; }
+    }
+
     static int thermalLevel(Context context) {
         if (Build.VERSION.SDK_INT>=29) {
             try { return context.getSystemService(PowerManager.class).getCurrentThermalStatus(); }

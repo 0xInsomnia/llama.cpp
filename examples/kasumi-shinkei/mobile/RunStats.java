@@ -13,6 +13,11 @@ final class RunStats {
     private int active,intervals,nextPoll=8,changes;
     private long anchor,last;
     private final boolean auto;
+    private MemoryTrace memory;
+
+    void monitor(IntSupplier headroom,IntSupplier events,boolean detailed,boolean adaptive) {
+        memory=new MemoryTrace(before,engine::counters,thermal,headroom,engine::hint,events,detailed,adaptive);
+    }
 
     RunStats(Engine engine,Policy policy,int mode,IntSupplier thermal) {
         this.engine=engine; this.policy=policy; this.thermal=thermal;
@@ -26,6 +31,7 @@ final class RunStats {
     String active() { return active+" thread"; }
 
     void step(int id,int position) {
+        if (memory!=null && id>=0) memory.token();
         if (!auto) return;
         if (id<0) {
             if (position>=nextPoll) {
@@ -74,6 +80,6 @@ final class RunStats {
             " · Fault maggiori "+delta(before[0],end[0]);
         // Short answers contribute a sample only for the next turn.
         if (auto && intervals>=5) policy.choose(thermal.getAsInt(),intervals*1e9/Math.max(1L,last-anchor));
-        return report;
+        return report+(memory==null ? "" : memory.finish());
     }
 }

@@ -13,13 +13,71 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.4
+## Android 0.5
 
-Version code 5 uses the same package and model as 0.3. Install over the
+Version code 6 uses the same package and model as 0.4. Install over the
 previous app with the same signing key. Keep the existing GGUF in Documents.
 If Android loses the grant, select that GGUF again.
 
-### Prompt and memory changes
+### Cache and stall diagnostics
+
+- For a new engine, allocate the smallest of 512, 1,024 or 1,536 positions
+  that fits the prompt plus the output budget minus one. At 512 the KV
+  allocation drops by 80 MiB compared with 0.4. The 260 MiB recurrent state
+  stays the same. A larger chat turn can reopen the engine and process its
+  prompt again. Later turns can reuse the larger allocation. The conversation
+  and generation limits stay the same.
+- **Benchmark × 3 → Avvia** uses 512 positions. **Cache 0.4** uses 1,536
+  and disables the extra read-ahead. Both include the same diagnostics,
+  warm-up and final CPU experiment. Compare with the same profile, core
+  selection, background workload and temperature. Leave Vulkan off to
+  check the CPU alone. The comparison changes two settings at once.
+- Sample mapped GGUF RSS, major faults and thermal status at tokens 1, 8,
+  16, 24 and 32. Chat samples at 1 and every 16 tokens. One extra sample
+  can follow a gap of at least 750 ms. The report lists the longest gap,
+  largest observed RSS drop from the run peak, app pauses and memory
+  warnings. Interval rates exclude the preceding sample's cost. Trial wall
+  times include checks. Sampling can miss short changes between snapshots.
+- After a drop of at least 128 MiB, the app may issue a single group of
+  MADV_WILLNEED requests on the first four feed-forward up projections
+  (up to 16 MiB each) per generation or measured trial. This requires
+  foreground operation, no pause or warning since the start of the run,
+  normal or light thermal status and at least 768 MiB available above the
+  system low-memory threshold. The last benchmark token skips the hint.
+  Android decides which pages to read and retain. The reported hint size
+  is the length of accepted requests. Actual storage traffic is unknown.
+
+### CPU spike experiment
+
+After the measured trials, **Test impulsi** compares three single-thread
+kernels using the fixed benchmark prompt. The third trial saves four
+2,560-value inputs to the final projection at steps 8, 16, 24 and 32.
+Only the benchmark enables capture. The probe reads 128 consecutive rows
+near the middle of the Q6_K output matrix. It leaves the GGUF and all token
+choices intact. This is a CPU simulation on one slice of the output layer.
+
+1. The reference uses GGML's Q6_K × Q8_K dot product.
+2. The dense INT8 path requantizes the weights in 128 × 128 tiles and the
+   activations in blocks of 128, each scaled by its absolute maximum. ARM64
+   builds with dot product support use NEON dot products.
+3. The event path uses the same signed values in the range −127 through 127.
+   It scans seven magnitude bits from high to low, doubles the partial sum
+   and adds or subtracts weight columns for active bits. It skips zeros.
+
+The probe checks all 10,240 integer partial sums against dense INT8. It
+measures the relative L2 distance of the resulting outputs from GGML,
+including requantization error. This metric cannot measure answer quality.
+After one warm-up, nine rounds rotate the first kernel. Reported medians
+are microseconds per input including activation packing. The report times
+weight conversion separately. These small, repeatedly used matrices can
+fit in CPU caches. Extrapolation to full-model speed or energy is unwarranted.
+
+In one Linux x86-64 run the three paths took 11.08, 26.82 and 129.93 µs
+respectively. All partial sums agreed, 61.26% of possible bit events were
+absent and the relative L2 difference from the Q6_K reference was 0.944%.
+The experimental path stays outside chat. Phone measurements are pending.
+
+### Prompt processing
 
 - A separate GGML graph reads four input tokens at a time. Matrix operations
   share one weight matrix across four columns. The hybrid recurrence and
@@ -29,7 +87,7 @@ If Android loses the grant, select that GGUF again.
 - The two graphs share model weights, KV storage and recurrent state.
   Scratch buffers total about 25 MiB on the Linux 1,536-slot test, up from
   12 MiB. Position, slot and mask inputs are shared across layers of the
-  same type. The loader hints at read-ahead for the first Q matrix only
+  same type. At startup the loader hints at the first Q matrix only
   (up to 16 MiB). It retains file verification and never locks model pages.
 - Stop can interrupt CPU computation between GGML operations. An incomplete
   step invalidates prefix reuse. A Vulkan submission already in flight must
@@ -38,7 +96,7 @@ If Android loses the grant, select that GGUF again.
 
 ### CPU profiles and diagnostics
 
-- **Bilanciata · 5** is the 0.4 default. Auto starts at five and requests changes
+- **Bilanciata · 5** is the default. Auto starts at five and requests changes
   at token boundaries within a pool of six. Replanning keeps model pages,
   recurrent state and KV tensors. The fixed profiles are Eco (4), Bilanciata
   (5), Prestazioni (6), and manual choices of 1, 2, 3 or 8 threads.
@@ -191,7 +249,7 @@ bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf 
 ```
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.4 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.5 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -227,10 +285,12 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
+java -cp jni it.kasumi.shinkei.CheckMemory
 python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLab jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckEngine jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAdaptive jni/vocab.bin <think.gguf
 ```
@@ -252,7 +312,21 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.4 runtime stability must be measured on the device.
+0.5 runtime stability must be measured on the device.
+
+CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
+hint limit and guards. CheckLab checks all three capacities with the pinned
+model. It exercises cancellation, collection and single-use reporting.
+The 0.5 host tests reproduced the same 32 token IDs at each size and
+passed the Vulkan software-driver and fallback checks.
+
+To compare the mobile settings with a separate 0.4 host binary, run
+`python3 check-prefill.py /path/to/0.4/shinkei-decode build/shinkei-decode think.gguf --mobile --runs 4`.
+This compares a 17-token Think input and 32 generated IDs at 1,536 and 512
+slots respectively. Four alternating pairs on Linux x86-64 with five threads
+gave medians of 6.269 and 5.739 s with identical IDs. This standalone CLI
+test excludes Android sampling, read-ahead during generation and the spike
+experiment. The timings are specific to this run.
 
 To compare a separate 0.3 host build with this version, run
 `python3 check-prefill.py /path/to/old/shinkei-decode build/shinkei-decode think.gguf`.
@@ -264,7 +338,7 @@ These elapsed times are separate from the Android tap-to-first-word metric.
 
 ### Verification
 
-Linux x86-64 passed all three CTest checks. Using all 27 BF16 tensors of layer 4
+Linux x86-64 passed all four CTest checks. Using all 27 BF16 tensors of layer 4
 expanded to FP32, six synthetic inputs including a reset agreed with NumPy
 FP64 to maximum absolute error 3.363e-6 and RMSE 2.748e-7. The full quantized
 decoder returned “4” for the example above. A Linux JVM using the Java
@@ -399,10 +473,13 @@ and [the recurrent kernel](https://github.com/BICLab/SpikingBrain2.0/blob/025611
 For [rsft_config.json](https://github.com/BICLab/SpikingBrain2.0/blob/02561132682c2a66925bb0df9f6a1d3f9e816723/spb2/configs/rsft_config.json),
 one sequence uses 26 × 5 × 32 × 128 × 128 FP32 elements = 260 MiB.
 The current FP32 KV cache uses 8192 × (10C + 26 × 128) bytes, where
-C is the allocated context capacity. The app allocates 1,536 slots. The CLI allows up to 4,096.
+C is the allocated context capacity. The app allocates 512, 1,024 or 1,536 slots.
+The CLI allows up to 4,096.
 
 | Capacity | Recurrent | KV | Combined |
 |---:|---:|---:|---:|
+| 512 | 260 MiB | 66 MiB | 326 MiB |
+| 1,024 | 260 MiB | 106 MiB | 366 MiB |
 | 1,536 | 260 MiB | 146 MiB | 406 MiB |
 | 2,048 | 260 MiB | 186 MiB | 446 MiB |
 | 4,096 | 260 MiB | 346 MiB | 606 MiB |

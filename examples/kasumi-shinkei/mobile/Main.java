@@ -38,7 +38,22 @@ public final class Main extends Activity {
     private final Engine engine=new Engine();
     private final Conversation chat=new Conversation();
     private Bpe bpe;
-    private volatile boolean stopped;
+    private volatile boolean stopped,foreground;
+    private volatile int pauses,memoryWarnings;
+    private int interruptions() { return pauses+memoryWarnings; }
+
+    @Override public void onResume() {
+        super.onResume();
+        foreground=true;
+    }
+    @Override public void onPause() {
+        foreground=false;
+        pauses++;
+        super.onPause();
+    }
+    private int headroom() {
+        return foreground && !stopped ? Device.headroom(this) : -1;
+    }
     private boolean running,fast;
     private int threads;
     private Uri model,checked;
@@ -120,7 +135,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("0.4   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("0.5   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
@@ -178,8 +193,10 @@ public final class Main extends Activity {
             .setMessage("Prima un breve riscaldamento automatico, poi tre prove da 32 token Think con lo stesso testo. "+
                 (threads==0 ? "Auto regola da 4 a 6 thread durante il test. " : "")+
                 (vulkan ? "Vulkan sperimentale sul livello di uscita. " : "")+
-                "La cronologia resta intatta. Puoi fermare la prova in ogni momento.")
-            .setNegativeButton("Annulla",null).setPositiveButton("Avvia",(d,w)->launch(null)).show());
+                "Avvia usa la cache adattiva. Cache 0.4 mantiene 1.536 posizioni senza anticipo aggiuntivo. "+
+                "Alla fine confronto gli impulsi con la CPU su una parte del modello. La chat resta intatta.")
+            .setNegativeButton("Annulla",null).setNeutralButton("Cache 0.4",(d,w)->launch(null,false))
+            .setPositiveButton("Avvia",(d,w)->launch(null,true)).show());
         select.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .putExtra(Intent.EXTRA_LOCAL_ONLY,true).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),PICK));
@@ -187,7 +204,7 @@ public final class Main extends Activity {
             if (running) { stopped=true; engine.stop(); send.setEnabled(false); status.setText("Arresto…"); return; }
             String q=prompt.getText().toString().trim();
             if (q.isEmpty()) { prompt.setError("Scrivi una domanda."); return; }
-            launch(q);
+            launch(q,true);
         });
         ready();
         worker.execute(this::sample);
@@ -424,7 +441,7 @@ public final class Main extends Activity {
             if (follow) bottom();
         });
     }
-    private void launch(String question) {
+    private void launch(String question,boolean adaptiveCache) {
         if (running || model==null) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(prompt.getWindowToken(),0);
         busy();
@@ -452,20 +469,26 @@ public final class Main extends Activity {
                 if (bpe==null) bpe=new Bpe(getAssets().open("vocab.bin"));
                 verify();
                 if (stopped) return;
-                boolean warm=engine.ready(count,useGpu);
+                Conversation.Turn turn=test ? null : chat.begin(bpe,question,quick);
+                int needed=test ? (adaptiveCache ? 512 : 1536) :
+                    Engine.slots(turn.prompt.length,quick ? 256 : Conversation.OUTPUT);
+                // Grow only between chat turns. A benchmark always uses its
+                // selected capacity regardless of the previous conversation.
+                boolean warm=engine.fits(count,useGpu,needed) && (!test || engine.capacity()==needed);
                 if (!warm) {
                     progress(useGpu ? "Preparazione Vulkan…" : "Apertura del motore…");
                     try (ParcelFileDescriptor file=getContentResolver().openFileDescriptor(model,"r")) {
                         if (file==null || file.getStatSize()<0)
                             throw new IOException("Scegli una copia nella memoria interna.");
-                        engine.open(file.getFd(),count,useGpu);
+                        engine.open(file.getFd(),count,useGpu,needed);
                     }
                 }
                 if (stopped) return;
                 engine.preferFast(fastCores);
                 String setup=(warm ? "Motore già aperto" : "Preparazione "+Timing.seconds(System.nanoTime()-start));
-                if (test) benchmark(output,stats,setup,profile);
-                else generate(question,quick,output,stats,setup,start,profile);
+                setup+=" · Cache "+engine.capacity();
+                if (test) benchmark(output,stats,setup,profile,adaptiveCache);
+                else generate(turn,quick,output,stats,setup,start,profile);
                 if (useGpu && engine.backend().startsWith("CPU")) {
                     runOnUiThread(()->{
                         vulkan=false;
@@ -482,16 +505,15 @@ public final class Main extends Activity {
         });
     }
 
-    private void generate(String question,boolean quick,TextView output,TextView stats,String setup,long start,int profile) {
-        Conversation.Turn turn=chat.begin(bpe,question,quick);
+    private void generate(Conversation.Turn turn,boolean quick,TextView output,TextView stats,String setup,long start,int profile) {
         int limit=quick ? 256 : Conversation.OUTPUT;
         RunStats run=new RunStats(engine,adaptive,profile,()->Device.thermalLevel(this));
+        run.monitor(this::headroom,this::interruptions,false,true);
         Timing timing=new Timing();
         long[] firstText={0};
         long[] nextSample={SystemClock.elapsedRealtime()+5000};
         int reused=engine.run(turn.prompt,limit,true,(id,step)->{
             if (stopped) return false;
-            run.step(id,step);
             if (id<0) progress("Lettura · "+step+" / "+turn.prompt.length+" · "+run.active());
             else {
                 timing.token();
@@ -504,6 +526,7 @@ public final class Main extends Activity {
                 }
                 progress((turn.answering ? "Risposta" : "Elaborazione")+" · "+turn.count+" / "+limit+" · "+timing.rate()+" · "+run.active());
             }
+            run.step(id,step);
             if (SystemClock.elapsedRealtime()>=nextSample[0]) {
                 sample();
                 nextSample[0]=SystemClock.elapsedRealtime()+5000;
@@ -532,16 +555,17 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei 0.4",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei 0.5",report))).show());
         });
         progress(note);
     }
 
-    private void benchmark(TextView output,TextView stats,String setup,int threads) {
+    private void benchmark(TextView output,TextView stats,String setup,int threads,boolean adaptiveCache) {
         // Fixed prompt, reset each trial, no chat mutation or text rendering.
         int[] ids=bpe.prompt("quanto fa 4+4",false);
+        int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei 0.4 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei 0.5 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -555,11 +579,12 @@ public final class Main extends Activity {
         for (int i=1;i<=3 && !stopped;i++) {
             final int trial=i;
             RunStats run=new RunStats(engine,benchmarkPolicy,threads,()->Device.thermalLevel(this));
+            run.monitor(this::headroom,this::interruptions,true,adaptiveCache);
             Timing timing=times[i-1]=new Timing();
-            engine.run(ids,32,false,(id,step)->{
+            engine.trial(ids,trial==3,(id,step)->{
                 if (stopped) return false;
-                run.step(id,step);
                 if (id>=0) timing.token();
+                run.step(id,step);
                 progress("Prova "+trial+" / 3 · "+run.active()+" · "+(id<0 ? "lettura" : timing.count+" / 32 · "+timing.rate()));
                 return !stopped;
             });
@@ -575,14 +600,26 @@ public final class Main extends Activity {
         }
         if (!stopped) {
             report.append("\n\n").append(Timing.medians(times[0],times[1],times[2]));
+            report.append("\nPause app ").append(pauses-startPauses)
+                  .append(" · Avvisi memoria ").append(memoryWarnings-startWarnings);
             update(output,report.toString());
-            update(stats,"Tempi con lettura del testo. Il riscaldamento è separato. Il tempo CPU somma i thread dell’app. Letture e fault riguardano tutta l’app. N.d. indica dati non accessibili.");
+            progress("Confronto Q6_K, INT8 e impulsi…");
+            try {
+                String comparison=SpikeReport.format(engine.spikes());
+                if (stopped) return;
+                report.append("\n\n").append(comparison);
+            } catch (RuntimeException e) {
+                if (stopped) return;
+                report.append("\n\nTest impulsi escluso · ").append(e.getMessage());
+            }
+            update(output,report.toString());
+            update(stats,"T indica il token. Velocità e fault si riferiscono all’intervallo precedente. I fault riguardano tutta l’app. Stato termico 0 normale, 1 lieve, 2 moderato. Il test impulsi è escluso dai tempi.");
             String result=report.toString();
             runOnUiThread(()->{
                 Button copy=button("Copia risultati");
                 copy.setOnClickListener(v->{
                     getSystemService(ClipboardManager.class).setPrimaryClip(
-                        ClipData.newPlainText("Shinkei 0.4 · Benchmark",result));
+                        ClipData.newPlainText("Shinkei 0.5 · Benchmark",result));
                     copy.setText("Risultati copiati");
                 });
                 add(feed,copy,6);
@@ -594,7 +631,10 @@ public final class Main extends Activity {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level>=TRIM_MEMORY_RUNNING_LOW && !running) worker.execute(engine::close);
+        if (level>=TRIM_MEMORY_RUNNING_LOW) {
+            if (level!=TRIM_MEMORY_UI_HIDDEN) memoryWarnings++;
+            if (!running) worker.execute(engine::close);
+        }
     }
     @Override protected void onDestroy() {
         stopped=true; engine.stop();
