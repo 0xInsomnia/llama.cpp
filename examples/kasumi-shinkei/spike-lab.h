@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
@@ -25,10 +26,14 @@ using timer=std::chrono::steady_clock;
 
 struct matrix {
     tile_data row, column;
+    alignas(16) std::array<std::array<int8_t,4*tile>,tile/4> groups;
     float scale;
     void transpose() {
         for (int i=0;i<tile;i++)
-            for (int j=0;j<tile;j++) column[j][i]=row[i][j];
+            for (int j=0;j<tile;j++) {
+                column[j][i]=row[i][j];
+                groups[j/4][4*i+j%4]=row[i][j];
+            }
     }
 };
 
@@ -158,25 +163,25 @@ template<bool compressed=false> inline int latency(const matrix & w,const vector
 inline int integrated(const matrix & w,const vector128 & a,integers & out) {
     out.fill(0);
     int events=0;
-    for (int j=0;j<tile;j++) {
-        const int v=a[j];
-        if (!v) continue;
-        if (v==-128) throw std::runtime_error("INT8 fuori intervallo");
-        ++events;
-        const auto & col=w.column[j];
+    // Fuse four signed durations into a dot product, skipping silent groups.
+    for (int j=0;j<tile;j+=4) {
+        uint32_t lane;
+        std::memcpy(&lane,a.data()+j,4);
+        if (!lane) continue;
+        for (int k=0;k<4;k++) {
+            if (a[j+k]==-128) throw std::runtime_error("INT8 fuori intervallo");
+            events+=a[j+k]!=0;
+        }
+        const auto & group=w.groups[j/4];
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-        for (int i=0;i<tile;i+=16) {
-            const auto x=vld1q_s8(col.data()+i);
-            const auto lo=vmovl_s8(vget_low_s8(x));
-            const auto hi=vmovl_high_s8(x);
+        const auto v=vreinterpretq_s8_u32(vdupq_n_u32(lane));
+        for (int i=0;i<tile;i+=4) {
             auto * p=out.data()+i;
-            vst1q_s32(p,vmlal_n_s16(vld1q_s32(p),vget_low_s16(lo),int16_t(v)));
-            vst1q_s32(p+4,vmlal_high_n_s16(vld1q_s32(p+4),lo,int16_t(v)));
-            vst1q_s32(p+8,vmlal_n_s16(vld1q_s32(p+8),vget_low_s16(hi),int16_t(v)));
-            vst1q_s32(p+12,vmlal_high_n_s16(vld1q_s32(p+12),hi,int16_t(v)));
+            vst1q_s32(p,vdotq_s32(vld1q_s32(p),vld1q_s8(group.data()+4*i),v));
         }
 #else
-        for (int i=0;i<tile;i++) out[i]+=v*int(col[i]);
+        for (int i=0;i<tile;i++)
+            for (int k=0;k<4;k++) out[i]+=int(a[j+k])*group[4*i+k];
 #endif
     }
     return events;

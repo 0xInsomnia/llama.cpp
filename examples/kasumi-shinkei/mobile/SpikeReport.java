@@ -15,7 +15,7 @@ final class SpikeReport {
             "Mediane per campione su 9 giri\nQ6_K · %.2f µs\nINT8 denso · %.2f µs\n"+
             "Impulsi a bit · %.2f µs\nImpulsi a tempo · %.2f µs\n"+
             "Impulsi a tempo compresso · %.2f µs\n"+
-            "Integrale per evento · %.2f µs\n"+
+            "Impulsi integrati · gruppi di 4 · %.2f µs\n"+
             "Eventi in meno con codifica temporale · %.1f%%\n"+
             "Somme INT8 identiche · 10.240/10.240 per metodo\n"+
             "Scarto relativo L2 da Q6_K · %.3f%%\nPreparazione esclusa · %.2f ms",

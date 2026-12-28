@@ -20,7 +20,8 @@ struct window_cache {
 // Allocate in persistent storage. Reset before use, then call prepare_token
 // with consecutive zero-based positions before each graph execution.
 window_cache new_cache(ggml_context * ctx, int capacity = window);
-void reset_cache(const window_cache & cache);
+// Pass a prefix length only after a full reset and consecutive writes from slot zero.
+void reset_cache(const window_cache & cache, int written = -1);
 void prepare_token(const window_cache & cache, int32_t position);
 
 // Input projections before Q/K normalization. Returns [dim,heads].

@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.8 · Shinkei Lab
+## Android 0.9 · Shinkei Lab
 
-Version code 9 supports two installation paths. Use
+Version code 10 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 or 0.7.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.8.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -26,12 +26,37 @@ With the flag unset the development build retains the separate
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
 
+### Chat style and Italian tests
+
+**Stile · Libera** is the initial chat setting in 0.9. It adds a short
+Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
+message. **Personalizza** lets the user inspect or edit the current
+instructions locally (600 characters). Clearing the field restores the
+original template. The selected style persists in private preferences
+when the chat is cleared. Changing it applies to the next turn. Use
+**Nuova chat** to exclude prior messages when comparing styles.
+
+The app encodes plain text as ordinary vocabulary pieces. Only the chat
+template inserts role markers. The system message appears once and counts
+towards the input budget. This control does not retrain the checkpoint or
+guarantee unrestricted replies. The model can still refuse a request.
+It does not add word filters or a network dependency. A longer system
+message can increase first-token latency.
+
+**Test capacità** uses the selected chat weights, fixed CPU threads,
+Fast and six separate prompts, each limited to 24 output tokens. It uses
+Libera when selected and otherwise Originale, excluding personal prompts
+and chat history. Review each answer alongside the target. The six checks
+include formatting and are only a small functional test in Italian.
+Incomplete runs do not report an aggregate score. Performance benchmarks
+always use their own fixed prompt regardless of chat style.
+
 ### Independent phone benchmarks
 
 Use **Bilanciata · 5**, **Core · Android** and **Vulkan · Spento**.
 Open **Benchmark**, choose **A · Originale**, then **Avvia**. Save the
 report with **Copia risultati**. After cooling to a comparable temperature,
-repeat with **B · INT8 locale**. Use similar background workloads and keep
+repeat with **C · INT8 solo uscita**. Use similar background workloads and keep
 the app in the foreground. Start with fixed threads, at least 768 MiB
 above the system low-memory threshold and normal or light thermal status
 on devices with thermal reporting.
@@ -47,11 +72,11 @@ limits can still change between runs. Alternate the order in repeats.
 Each run generates its own greedy sequence. If all short sequences match
 the long prefix, the app stores SHA-256 digests of the 128 successive
 prefixes for this profile, thread count and requested core policy. It
-compares these digests with the last completed run of the other profile
+compares these digests with the last completed reference run (A for B or C, C for A)
 within 24 hours and reports the first differing choice and a short
 sequence fingerprint. The second report includes the other profile’s
 short medians and endurance statistics. The benchmark dialog preselects
-B after a recent A with the same settings. Only the built-in benchmark
+C after a recent A with the same settings. Only the built-in benchmark
 contributes to these local summaries. No chat text or chat IDs are stored.
 If choices diverge, later token inputs may differ. Matching this one prompt
 does not establish general model accuracy.
@@ -62,7 +87,7 @@ A-B-B-A protocol is available only through the host regression test.
 
 ### INT8 storage and chat
 
-**Chat · Pesi originali** is the default. Tap it to enable experimental
+**Chat · A · Originale** is the default. Tap it to enable experimental
 INT8 for this session. The change rebuilds the engine and preserves completed
 chat turns. Vulkan and INT8 are mutually exclusive. Benchmark selection is
 independent of this control. Long-press it to remove the derived file.
@@ -83,6 +108,24 @@ GGUF stays mapped because all remaining tensors still come from it. RSS
 diagnostics sum the two mappings and show each separately at the end.
 The derived matrices occupy about 90 MiB more than the five Q6_K originals
 when fully resident. The OS may keep file pages cached or evict them.
+
+Profile C maps only the output tiles, skipping 105,840,640 bytes at
+the start of the same verified file. It leaves all internal projections
+in their original GGUF formats. It maps about 371 MiB of derived weights.
+B and C use the same disk space. Profile C is experimental and can still
+change the next token. A remains the default.
+
+### Reset behavior in 0.9
+
+The CPU decoder initializes all KV rows on first use. Later independent
+sequences clear the rows that could have been written since the last reset,
+including an interrupted batch. Each ring saturates at 128 rows. The write
+frontier survives invalidation of the reusable token prefix. Recurrent
+states still receive a complete reset. The position mask uses a slice of a
+shared constant table, eliminating two temporary allocations per position.
+At a capacity of 512, after 48 positions, reset touches 13.5 MiB of KV
+storage instead of 66 MiB. This reduces write traffic without changing the
+size of the allocated cache. Phone performance needs a device measurement.
 
 ### Host observations for 0.8
 
@@ -191,11 +234,12 @@ choices intact. This is a CPU simulation on one slice of the output layer.
    ARM64 uses widening multiply-adds. The shared INT8 packer vectorizes
    division and rounds half ties away from zero like the scalar version.
 
-6. The integrated-event path computes the signed column contribution
-   over its full active interval in one multiply-add per output element.
-   It skips zero inputs and uses widening ARM64 NEON operations. This is
-   an algebraic simplification of the linear time code. It does not model
-   neuron thresholds or native neuromorphic hardware.
+6. The integrated-event path groups four signed durations and skips
+   silent groups. Each group uses a dot product per row on ARM64 with
+   dot-product support. The portable fallback performs the same sum
+   with scalar integers. This is an algebraic simplification of the
+   linear time code. It models neither neuron thresholds nor native
+   neuromorphic hardware.
 
 The probe checks all 10,240 partial sums per simulation against dense INT8. It
 measures the relative L2 distance of the resulting outputs from GGML,
@@ -381,7 +425,7 @@ bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf 
 ```
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.8 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.9 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -422,13 +466,14 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
 python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLab jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAbility jni/vocab.bin free <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLocalWeights jni/vocab.bin "$(sha256sum think.gguf | cut -d' ' -f1)" <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckMixed jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckDuration jni/vocab.bin <think.gguf
@@ -453,7 +498,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.8 runtime stability must be measured on the device.
+0.9 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

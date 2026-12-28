@@ -25,6 +25,11 @@ int main() {
         if (e!=d || (test==1 && count!=0) || (test==3 && count!=2)) return 1;
         if (test==0 && (e[0]!=-127*127*tile || count!=tile*bits)) return 2;
     }
+    for (int i=0;i<tile;i++) {
+        a.fill(0); a[i]=int8_t(i%2 ? -127 : 127);
+        dense(w,a,d);
+        if (integrated(w,a,c)!=1 || c!=d) return 15;
+    }
     float x[tile]={};
     if (encode(x,a)!=1 || spiking(w,a,d)!=0) return 3;
     a[0]=-128;

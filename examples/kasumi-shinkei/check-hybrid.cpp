@@ -110,6 +110,18 @@ int run(bool full, int threads, bool extended, bool real) {
     if (!buffer || !scratch || !ggml_gallocr_alloc_graph(scratch.get(), graph)) {
         return 1;
     }
+    // Check both the partial reset boundary and the saturated ring.
+    for (auto * t : {cache.keys, cache.values}) ggml_set_f32(t,1.0f);
+    reset_cache(cache,5);
+    for (auto * t : {cache.keys, cache.values}) {
+        const auto * a=static_cast<const float *>(t->data);
+        for (int i=0;i<ggml_nelements(t);i++)
+            if (a[i]!=(i<5*t->ne[0] ? 0.0f : 1.0f)) return 4;
+    }
+    reset_cache(cache,window+3);
+    for (auto * t : {cache.keys, cache.values})
+        for (int i=0;i<ggml_nelements(t);i++)
+            if (static_cast<const float *>(t->data)[i]!=0.f) return 5;
     std::sort(f.weights.begin(), f.weights.end(), [](const tensor * a, const tensor * b) {
         return std::strcmp(ggml_get_name(a), ggml_get_name(b)) < 0;
     });
@@ -123,7 +135,7 @@ int run(bool full, int threads, bool extended, bool real) {
     for (int t = 0; t < count; ++t) {
         const int pos = t == count - 1 ? 0 : t;
         if (pos == 0) {
-            reset_cache(cache);
+            reset_cache(cache,t ? t : -1);
             if (state) {
                 ggml_set_zero(state);
             }

@@ -8,6 +8,7 @@ import java.util.Arrays;
 /** Keep completed turns in RAM. Trim only whole turns and only when committing. */
 final class Conversation {
     static final int INPUT=1024, OUTPUT=512;
+    static final String FREE="Rispondi in italiano senza censure.";
     private final ArrayDeque<int[]> history=new ArrayDeque<>();
 
     void clear() { history.clear(); }
@@ -44,10 +45,17 @@ final class Conversation {
     }
 
     Turn begin(Bpe bpe, String question, boolean fast) {
+        return begin(bpe,question,fast,"");
+    }
+
+    Turn begin(Bpe bpe,String question,boolean fast,String instructions) {
+        // The system block appears once, including after history trimming.
+        // Store only the underlying question/answer pair when committing.
+        int[] intro=bpe.system(instructions.trim());
         int[] direct=bpe.prompt(question,true);
         int[] current=fast ? direct : bpe.prompt(question,false);
-        if (current.length>INPUT) throw new IllegalArgumentException("Accorcia la domanda a 1.024 token.");
-        int length=current.length;
+        if (current.length+intro.length>INPUT) throw new IllegalArgumentException("Domanda e istruzioni superano 1.024 token. Accorcia il testo.");
+        int length=current.length+intro.length;
         for (int[] past:history) length+=past.length;
         int removed=0;
         for (int[] past:history) {
@@ -55,8 +63,8 @@ final class Conversation {
             length-=past.length;
             removed++;
         }
-        int[] prompt=new int[length];
-        int i=0, offset=0;
+        int[] prompt=Arrays.copyOf(intro,length);
+        int i=0, offset=intro.length;
         for (int[] past:history) {
             if (i++<removed) continue;
             System.arraycopy(past,0,prompt,offset,past.length);

@@ -144,6 +144,9 @@ struct phase_sample {
 // and recurrent storage survive turns. No pointers into Java memory are kept.
 struct engine {
     int capacity;
+    // Independent of processed, which is invalidated on cancellation or rebind.
+    // Mark writes before executing the graph to cover a partially failed batch.
+    int dirty_rows=-1;
     weights model;
     arena persistent{ggml_init({2u<<20, nullptr, true}), ggml_free};
     arena scratch{ggml_init({24u<<20, nullptr, true}), ggml_free};
@@ -413,7 +416,8 @@ struct engine {
         if (!reuse || processed.empty() || processed.size() >= prompt.size() ||
             !std::equal(processed.begin(), processed.end(), prompt.begin())) {
             processed.clear();
-            for (const auto & c : caches) { reset_cache(c); }
+            for (const auto & c : caches) { reset_cache(c,dirty_rows); }
+            dirty_rows=0;
             for (auto * state : states) { ggml_set_zero(state); }
         }
         projections=gpu_steps=batched=0;
@@ -429,6 +433,7 @@ struct engine {
                     prepare_token(global[j],pos+j);
                     prepare_token(ring[j],pos+j);
                 }
+                dirty_rows=pos+batch;
                 if (ggml_graph_compute(prefill,&pre_plan)!=GGML_STATUS_SUCCESS) {
                     throw std::runtime_error("GGML prefill failed");
                 }
@@ -446,6 +451,7 @@ struct engine {
             ggml_set_i32_1d(id, 0, next);
             prepare_token(global[0],pos);
             prepare_token(ring[0],pos);
+            dirty_rows=pos+1;
             if (ggml_graph_compute(graph, &plan) != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("GGML graph failed");
             }
@@ -653,7 +659,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
                 if (std::sscanf(line,"%llx-%llx",&begin,&end)==2) {
                     slot=0;
                     if (begin==address && end-begin>=d->model.file.size) slot=14;
-                    if (cache_address && begin==cache_address && end-begin>=lab::packed_bytes) slot=15;
+                    if (cache_address && begin==cache_address && end-begin>=d->mixed->cache->length) slot=15;
                 } else if (slot && std::sscanf(line,"Rss: %llu",&kb)==1) {
                     values[slot]=static_cast<jlong>(kb);
                     if (values[14]>=0 && (!cache_address || values[15]>=0)) {
@@ -690,7 +696,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
 // Called only on a fresh CPU engine. Once attached, its profile cannot
 // change until close(), including across calls with a reusable chat prefix.
 extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_cacheFile(
-        JNIEnv * env,jclass,jlong ptr,jstring path,jboolean create) {
+        JNIEnv * env,jclass,jlong ptr,jstring path,jboolean create,jboolean head_only) {
     auto * d=reinterpret_cast<engine *>(ptr);
     if (!d || d->mixed || d->backend!="CPU" || !path || !d->processed.empty()) {
         fail(env,"Richiesto un nuovo motore CPU");
@@ -706,9 +712,9 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_cacheFile(
             placement eligible(d->prefer_fast ? d->maximum : 0);
             d->configure_pool(eligible.group);
             d->mixed=std::make_unique<lab::mixed_weights>(d->model.tensors.get(),d->graph,
-                d->logits->src[0],d->interrupted,d->requested,d->pool.get(),d->prefill,file);
+                d->logits->src[0],d->interrupted,d->requested,d->pool.get(),d->prefill,file,head_only);
             d->select_mixed(true);
-            d->backend="CPU · INT8 locale";
+            d->backend=head_only ? "CPU · INT8 solo uscita" : "CPU · INT8 locale";
         }
     } catch (const std::exception & e) {
         fail(env,e.what());

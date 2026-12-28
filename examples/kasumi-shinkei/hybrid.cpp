@@ -2,6 +2,8 @@
 #include "sse-ggml.h"
 #include "ggml-backend.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -80,23 +82,32 @@ window_cache new_cache(ggml_context * ctx, int capacity) {
             ggml_new_tensor_1d(ctx, GGML_TYPE_F32, capacity)};
 }
 
-void reset_cache(const window_cache & c) {
+void reset_cache(const window_cache & c, int written) {
     // Invalid V slots must be finite even when their probability is zero.
-    ggml_backend_tensor_memset(c.keys, 0, 0, ggml_nbytes(c.keys));
-    ggml_backend_tensor_memset(c.values, 0, 0, ggml_nbytes(c.values));
+    // After the first reset, rows beyond the write frontier are still zero.
+    const int capacity=int(c.keys->ne[1]);
+    const int rows=written<0 ? capacity : std::min(capacity,written);
+    if (!rows) return;
+    ggml_backend_tensor_memset(c.keys, 0, 0, rows*c.keys->nb[1]);
+    ggml_backend_tensor_memset(c.values, 0, 0, rows*c.values->nb[1]);
 }
 
 void prepare_token(const window_cache & c, int32_t position) {
     GGML_ASSERT(position >= 0);
     const int32_t capacity = int32_t(c.mask->ne[0]);
+    GGML_ASSERT(capacity>0 && capacity<=4096);
     const int32_t slot = position % capacity;
-    std::vector<float> mask(capacity);
-    for (int i = 0; i < capacity; ++i) {
-        mask[i] = i <= position ? 0.0f : -std::numeric_limits<float>::infinity();
-    }
+    // A sliding slice of zeros followed by negative infinities covers
+    // every valid mask, including a full ring. No per-token allocation.
+    static const auto mask=[] {
+        std::array<float,8192> table{};
+        std::fill(table.begin()+4096,table.end(),-std::numeric_limits<float>::infinity());
+        return table;
+    }();
+    const int valid=position>=capacity ? capacity : position+1;
     ggml_backend_tensor_set(c.pos, &position, 0, sizeof(position));
     ggml_backend_tensor_set(c.slot, &slot, 0, sizeof(slot));
-    ggml_backend_tensor_set(c.mask, mask.data(), 0, mask.size() * sizeof(float));
+    ggml_backend_tensor_set(c.mask, mask.data()+(4096-valid), 0, capacity * sizeof(float));
 }
 
 ggml_tensor * build_window(ggml_context * ctx, const window_cache & c,

@@ -28,15 +28,15 @@ struct mixed_weights {
 
     mixed_weights(ggml_context * weights,ggml_cgraph * body,ggml_tensor * head,
                   const std::atomic<bool> & stop,int threads,ggml_threadpool_t pool,
-                  ggml_cgraph * prefill=nullptr,const char * path=nullptr) {
-        if (path) cache=std::make_unique<packed_mapping>(path);
+                  ggml_cgraph * prefill=nullptr,const char * path=nullptr,bool head_only=false) {
+        if (path) cache=std::make_unique<packed_mapping>(path,head_only);
         if (!metadata || !scratch || !pool || threads<1 || threads>8 ||
             head->type!=GGML_TYPE_Q6_K || head->ne[0]!=cols || head->ne[1]!=151936 ||
             !ggml_is_contiguous(head)) throw std::runtime_error("Uscita non compatibile");
         const auto dequant=ggml_get_type_traits(GGML_TYPE_Q6_K)->to_float;
         const auto convert=ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
         if (!dequant || !convert) throw std::runtime_error("Conversione Q8 non disponibile");
-        for (int i=0;i<4;i++) {
+        for (int i=0;!head_only && i<4;i++) {
             auto & b=down[i];
             auto * src=b.original=down_source(weights,i);
             auto find_op=[&](ggml_cgraph * g) {
@@ -72,7 +72,7 @@ struct mixed_weights {
         }
         // The output kernel is the same 128x128 INT8 path as the full probe.
         if (cache) {
-            auto * address=static_cast<const uint8_t *>(cache->ptr)+4*down_bytes;
+            auto * address=static_cast<const uint8_t *>(cache->ptr)+(4*down_bytes-cache->skip);
             job=std::make_unique<projection_job>(head,stop,reinterpret_cast<const packed_tile *>(address));
             discard_original(head);
         } else job=std::make_unique<projection_job>(head,stop,threads);
@@ -110,6 +110,7 @@ struct mixed_weights {
     void select(bool use) noexcept {
         if (enabled==use) return;
         for (auto & b:down) {
+            if (!b.op) continue;
             b.op->src[0]=use ? b.alternate : b.original;
             if (b.prompt_op) b.prompt_op->src[0]=b.op->src[0];
         }

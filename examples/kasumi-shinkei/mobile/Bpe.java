@@ -41,6 +41,25 @@ final class Bpe {
     int[] prompt(String text, boolean fast) {
         // Encode user text as ordinary pieces. Delimiters come from the template.
         ArrayList<Integer> ids = new ArrayList<>(Arrays.asList(151644, 872, 198));
+        encode(text,ids);
+        Collections.addAll(ids, 151645, 198, 151644, 77091, 198, 151667);
+        if (fast) Collections.addAll(ids, 271, 151668, 271);
+        else ids.add(198);
+        return array(ids);
+    }
+
+    int[] system(String text) {
+        if (text.isEmpty()) return new int[0];
+        ArrayList<Integer> ids=new ArrayList<>();
+        ids.add(151644);
+        encode("system",ids);
+        ids.add(198);
+        encode(text,ids);
+        Collections.addAll(ids,151645,198);
+        return array(ids);
+    }
+
+    private void encode(String text,ArrayList<Integer> ids) {
         Matcher matcher = PIECES.matcher(Normalizer.normalize(text, Normalizer.Form.NFC));
         while (matcher.find()) {
             byte[] bytes = matcher.group().getBytes(StandardCharsets.UTF_8);
@@ -60,9 +79,9 @@ final class Bpe {
             }
             for (int i=0; i<n; ++i) ids.add(word[i]);
         }
-        Collections.addAll(ids, 151645, 198, 151644, 77091, 198, 151667);
-        if (fast) Collections.addAll(ids, 271, 151668, 271);
-        else ids.add(198);
+    }
+
+    private static int[] array(ArrayList<Integer> ids) {
         int[] out = new int[ids.size()];
         for (int i=0; i<out.length; ++i) out[i] = ids.get(i);
         return out;

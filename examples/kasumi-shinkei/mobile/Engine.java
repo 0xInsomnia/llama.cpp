@@ -15,7 +15,7 @@ final class Engine implements AutoCloseable {
     private static native int readAhead(long ptr);
     private static native double[] experiment(long ptr,boolean full);
     private static native long mixedWeights(long ptr,boolean prepare);
-    private static native void cacheFile(long ptr,String path,boolean create);
+    private static native void cacheFile(long ptr,String path,boolean create,boolean headOnly);
     private static native void destroy(long ptr);
     private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, boolean hybrid, int[] baseline, Listener listener);
 
@@ -30,11 +30,16 @@ final class Engine implements AutoCloseable {
     }
     int capacity() { return capacity; }
     boolean fits(int count,boolean vk,int needed) { return ready(count,vk) && capacity>=needed; }
-    private boolean gpu,fast,cached;
+    private boolean gpu,fast,cached,headOnly;
+    boolean headOnly() { return cached && headOnly; }
+    void setHeadOnly(boolean enabled) {
+        if (cached) throw new IllegalStateException("Riapri il motore prima di cambiare i pesi");
+        headOnly=enabled;
+    }
     boolean cached() { return cached; }
-    void buildCache(java.io.File out) { cacheFile(handle,out.getAbsolutePath(),true); }
+    void buildCache(java.io.File out) { cacheFile(handle,out.getAbsolutePath(),true,false); }
     void attachCache(java.io.File in) {
-        cacheFile(handle,in.getAbsolutePath(),false);
+        cacheFile(handle,in.getAbsolutePath(),false,headOnly);
         cached=true;
     }
     private long handle;
@@ -92,7 +97,7 @@ final class Engine implements AutoCloseable {
     }
 
     @Override public void close() {
-        cached=false;
+        cached=headOnly=false;
         long old;
         synchronized(this) { old=handle; handle=0; }
         if (old!=0) destroy(old);

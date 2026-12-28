@@ -29,7 +29,7 @@ public final class CheckLocalWeights {
 
     private static void fresh(Engine e) {
         e.open(0,5,false,512);
-        expect(!e.cached());
+        expect(!e.cached() && !e.headOnly());
     }
 
     public static void main(String[] args) throws Exception {
@@ -60,6 +60,17 @@ public final class CheckLocalWeights {
             while (first<128 && a[first]==b[first]) first++;
             System.out.println("Matching prefix "+first+"/128");
             fresh(e);
+            e.setHeadOnly(true);
+            expect(LocalWeights.attach(e,dir,hash,()->false,System.out::println));
+            expect(e.headOnly() && e.backend().contains("solo uscita"));
+            int[] c=trial(e,prompt,128);
+            long rss=e.counters()[15];
+            expect(rss<380L*1024);
+            first=0;
+            while (first<128 && a[first]==c[first]) first++;
+            System.out.println("Output-only profile "+TrialDigest.of(c)+" prefix "+first+"/128 RSS KiB "+rss);
+            expect(Arrays.equals(Arrays.copyOf(c,32),trial(e,prompt,32)));
+            fresh(e);
             expect(LocalWeights.attach(e,dir,hash,()->false,System.out::println));
             expect(Arrays.equals(Arrays.copyOf(b,32),trial(e,prompt,32)));
             e.run(prompt,3,false,(id,step)->true);
@@ -83,7 +94,7 @@ public final class CheckLocalWeights {
             expect(Arrays.equals(Arrays.copyOf(b,32),trial(e,prompt,32)));
             fresh(e);
             expect(Arrays.equals(Arrays.copyOf(a,32),trial(e,prompt,32)));
-            System.out.println("PASS: isolated A/B, cache reuse, checksum, truncation, abort, chat prefix and restore");
+            System.out.println("PASS: isolated A/B/C, cache reuse, checksum, truncation, abort, chat prefix and restore");
         } finally {
             Files.deleteIfExists(tmp.toPath());
             Files.deleteIfExists(cache.toPath());

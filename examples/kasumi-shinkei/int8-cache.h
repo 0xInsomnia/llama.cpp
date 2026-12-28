@@ -35,16 +35,19 @@ struct local_fd {
 };
 struct packed_mapping {
     void * ptr;
-    explicit packed_mapping(const char * path) {
+    const size_t skip,length;
+    explicit packed_mapping(const char * path,bool head_only):
+            skip(head_only ? 4*down_bytes : 0),length(packed_bytes-skip) {
+        static_assert(4*down_bytes%65536==0);
         local_fd input(path,O_RDONLY);
         struct stat st{};
         if (fstat(input.fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=off_t(packed_bytes+32))
             throw std::runtime_error("Dimensione cache INT8 errata");
-        ptr=mmap(nullptr,packed_bytes,PROT_READ,MAP_PRIVATE,input.fd,0);
+        ptr=mmap(nullptr,length,PROT_READ,MAP_PRIVATE,input.fd,skip);
         if (ptr==MAP_FAILED) throw std::runtime_error("Impossibile aprire la cache INT8");
     }
     packed_mapping(const packed_mapping &)=delete;
-    ~packed_mapping() { munmap(ptr,packed_bytes); }
+    ~packed_mapping() { munmap(ptr,length); }
 };
 
 // Only complete pages of the replaced tensors. Keep shared edge pages live.

@@ -42,7 +42,7 @@ else:
 PY
 "$strip" --strip-unneeded "$1" -o "$work/lib/arm64-v8a/libshinkei.so"
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
-# The original Lab signing identity also supports an in-place 0.7 update.
+# The original Lab signing identity also supports an in-place 0.8 update.
 # Leave the separate developer build intact unless explicitly selected.
 variant=()
 if [[ ${SHINKEI_LAB_UPGRADE:-0} == 1 ]]; then
