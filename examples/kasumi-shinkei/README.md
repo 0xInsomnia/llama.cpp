@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.9 · Shinkei Lab
+## Android 0.10 · Shinkei Lab
 
-Version code 10 supports two installation paths. Use
+Version code 11 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.8.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.9.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -26,9 +26,53 @@ With the flag unset the development build retains the separate
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
 
+### Optional Italian output LoRA
+
+The 0.10 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+enable **Attiva nella chat**, choose a strength from 0 to 1 in steps
+of 0.01 and tap **Salva**. The switch starts off. Both controls persist
+locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
+Think, Vulkan and either INT8 profile pause the adapter. Standard benchmarks
+and **Test capacità** always run without it. The style setting is independent.
+
+To try the same question at 0, 0.5 and 1, type it without sending it.
+Open **LoRA IT 0.1** and tap **Confronta 0 · 0,5 · 1**. This works even
+with the switch off. Each run uses the saved style, a fresh context and
+a 96-token limit. The comparison leaves the draft, chat and preferences
+unchanged. In ordinary chat, changing strength affects future turns.
+Use **Nuova chat** to exclude responses already in the conversation.
+
+The rank-8 FP32 adapter (alpha 8) adds `strength * B * (A * x)` once
+after CPU projection and before greedy selection. Only the current
+151,936 output scores change. The 2,560 normalized input features,
+shared embeddings and GGUF stay read-only. Zero strength takes the
+original decoding path. A changed output can affect subsequent tokens.
+Stronger settings may lead to repetition. This is an experimental
+language adjustment, with no guarantees of answer quality or fewer refusals.
+
+The adapter file is separate from the source distribution. For a build
+with the controls, export the following variable before packaging and use
+the original mobile GGUF or the `--pinned` option. Omit the variable to
+build without the asset or controls. Packaging and loading both check
+the exact 4,944,216 bytes and SHA-256. The base is verified independently.
+A mismatched adapter fails to load. Turn it off to resume ordinary chat.
+
+```sh
+export SHINKEI_LORA_FILE=/path/to/adapter/adapter_model.safetensors
+python3 check-output-lora.py "$SHINKEI_LORA_FILE"
+```
+
+The numerical test needs NumPy and g++. After building the host JVM
+tests below, run the integration test with the same mobile GGUF.
+Append `free` after the adapter argument to check the Libera style.
+
+```sh
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLora jni/vocab.bin "$SHINKEI_LORA_FILE" <think.gguf
+```
+
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.9. It adds a short
+**Stile · Libera** is the initial chat setting in 0.10. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -115,7 +159,7 @@ in their original GGUF formats. It maps about 371 MiB of derived weights.
 B and C use the same disk space. Profile C is experimental and can still
 change the next token. A remains the default.
 
-### Reset behavior in 0.9
+### Reset behavior since 0.9
 
 The CPU decoder initializes all KV rows on first use. Later independent
 sequences clear the rows that could have been written since the last reset,
@@ -412,7 +456,7 @@ build-tools 35.0.0, JDK 17+, Python 3.11+ and zip. Export ANDROID_HOME and
 ANDROID_NDK_HOME. Set KEYSTORE to a local signing keystore and PASS_FILE to
 a private password file for that keystore and key. The optional ECJ_JAR
 variable selects Eclipse's Java compiler. The script embeds the vocabulary,
-license notices, model length and SHA-256. It does not embed the weights.
+license notices, model length and SHA-256. The original GGUF remains external.
 
 ```sh
 cmake -S . -B android -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -425,7 +469,7 @@ bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf 
 ```
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.9 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.10 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -466,7 +510,7 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
@@ -498,7 +542,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.9 runtime stability must be measured on the device.
+0.10 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

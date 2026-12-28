@@ -21,6 +21,7 @@
 #ifdef SHINKEI_JNI
 #include <jni.h>
 #include "mixed-lab.h"
+#include "output-lora.h"
 #endif
 #include <iostream>
 #include <memory>
@@ -176,6 +177,8 @@ struct engine {
     int64_t projected_ns=0;
 #ifdef SHINKEI_JNI
     static_assert(width==lab::cols);
+    static_assert(width==output_lora::inputs && vocab==output_lora::outputs);
+    std::unique_ptr<output_lora> adapter;
     bool collect=false;
     int captured=0;
     lab::samples_t snapshots{};
@@ -360,7 +363,7 @@ struct engine {
         return next;
     }
 
-    int project() {
+    int project(float strength) {
         ++projections;
 #ifdef SHINKEI_JNI
         if (mixed && mixed->enabled)
@@ -397,11 +400,16 @@ struct engine {
         }
 #endif
         project_cpu();
+#ifdef SHINKEI_JNI
+        if (strength>0) adapter->add(static_cast<const float *>(features->data),cpu,strength);
+#else
+        (void) strength;
+#endif
         return greedy(cpu);
     }
 
     int run(const std::vector<int> & prompt, int limit, bool reuse,
-            const std::function<bool(int,int)> & progress, const int * replay=nullptr) {
+            const std::function<bool(int,int)> & progress, const int * replay=nullptr, float strength=0) {
         if (prompt.empty() || limit < 1 || limit > capacity ||
             prompt.size() + limit - 1 > size_t(capacity)) {
             throw std::runtime_error("Invalid prompt or generation limit");
@@ -466,7 +474,7 @@ struct engine {
             const phase_sample begin_head;
 #endif
             const auto before=std::chrono::steady_clock::now();
-            next=project();
+            next=project(strength);
             projected_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now()-before).count();
 #ifdef SHINKEI_JNI
@@ -743,8 +751,33 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_mixedWeights(
     }
 }
 
+// Only Engine.installLora supplies a non-null array, after Java has verified
+// its exact digest. Never retain a pointer into Java memory.
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_setAdapter(
+        JNIEnv * env,jclass,jlong ptr,jbyteArray verified) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (!d) { fail(env,"Motore non disponibile"); return; }
+    d->adapter.reset();
+    if (!verified) return;
+    if (d->backend!="CPU" || d->mixed || env->GetArrayLength(verified)!=jsize(output_lora::bytes)) {
+        fail(env,"LoRA IT richiede CPU, pesi originali e adattatore verificato");
+        return;
+    }
+    auto * raw=env->GetByteArrayElements(verified,nullptr);
+    if (!raw) return;
+    try {
+        d->adapter=std::make_unique<output_lora>(
+            reinterpret_cast<const unsigned char *>(raw),output_lora::bytes);
+    } catch (const std::exception & e) {
+        env->ReleaseByteArrayElements(verified,raw,JNI_ABORT);
+        fail(env,e.what());
+        return;
+    }
+    env->ReleaseByteArrayElements(verified,raw,JNI_ABORT);
+}
+
 extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
-        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jboolean collect, jboolean hybrid, jintArray baseline, jobject listener) {
+        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jboolean collect, jboolean hybrid, jintArray baseline, jobject listener, jfloat strength) {
     auto * decoder = reinterpret_cast<engine *>(ptr);
     try {
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
@@ -765,6 +798,16 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         std::vector<jint> tokens(count);
         env->GetIntArrayRegion(ids, 0, count, tokens.data());
         if (env->ExceptionCheck()) { return 0; }
+        // The scalar belongs to this decode only. No state can leak from a
+        // Fast chat turn into a later Think turn or benchmark on the same engine.
+        if (!(strength>=0 && strength<=1)) throw std::runtime_error("Intensità LoRA non valida");
+        if (strength>0) {
+            static constexpr jint fast_end[]={151644,77091,198,151667,271,151668,271};
+            if (!decoder->adapter || decoder->backend!="CPU" || decoder->mixed ||
+                    hybrid || baseline || collect || tokens.size()<std::size(fast_end) ||
+                    !std::equal(std::begin(fast_end),std::end(fast_end),tokens.end()-std::size(fast_end)))
+                throw std::runtime_error("LoRA IT disponibile solo con Fast e CPU originale");
+        }
         jmethodID callback = env->GetMethodID(env->GetObjectClass(listener), "onStep", "(II)Z");
         if (env->ExceptionCheck()) { return 0; }
         if (!decoder->cached()) decoder->select_mixed(hybrid);
@@ -773,7 +816,7 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
             const auto more = env->CallBooleanMethod(listener, callback, id, step);
             aborted = env->ExceptionCheck() || more != JNI_TRUE;
             return !aborted;
-        }, baseline ? replay.data() : nullptr);
+        }, baseline ? replay.data() : nullptr,strength);
         if (!decoder->cached()) decoder->select_mixed(false);
         if (baseline) decoder->processed.clear();
         decoder->collect=false;

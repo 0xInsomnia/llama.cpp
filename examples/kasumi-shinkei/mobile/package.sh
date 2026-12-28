@@ -40,9 +40,26 @@ else:
 (dest / "model.sha256").write_text(digest + "\n")
 (dest / "model.size").write_bytes(struct.pack(">Q", size))
 PY
+# The separately supplied LoRA is optional. Reject a wrong base or payload
+# before packaging. The app repeats both checks on the actual device bytes.
+if [[ -n ${SHINKEI_LORA_FILE:-} ]]; then
+    python3 - "$SHINKEI_LORA_FILE" "$work/assets" <<'PYLORA'
+import hashlib, sys
+from pathlib import Path
+src, dest = map(Path, sys.argv[1:])
+if (dest / "model.sha256").read_text().strip() != "f140b20da582b2fe2ec72a29e54df7143885113a361cbe4e5eccccecf5c1e0d5":
+    raise SystemExit("Kasumi IT 0.1 requires the pinned mobile GGUF")
+if src.stat().st_size != 4944216:
+    raise SystemExit("Incorrect Kasumi IT 0.1 length")
+raw = src.read_bytes()
+if hashlib.sha256(raw).hexdigest() != "b12a8fef70b1da4e8b507d4bca37b4144215546c3ae6eb1b8992b91c8153905e":
+    raise SystemExit("Incorrect Kasumi IT 0.1 digest")
+(dest / "kasumi-it-01.safetensors").write_bytes(raw)
+PYLORA
+fi
 "$strip" --strip-unneeded "$1" -o "$work/lib/arm64-v8a/libshinkei.so"
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
-# The original Lab signing identity also supports an in-place 0.8 update.
+# The original Lab signing identity supports an in-place 0.9 update.
 # Leave the separate developer build intact unless explicitly selected.
 variant=()
 if [[ ${SHINKEI_LAB_UPGRADE:-0} == 1 ]]; then
