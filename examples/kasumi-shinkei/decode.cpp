@@ -178,6 +178,7 @@ struct engine {
     lab::samples_t snapshots{};
     std::array<int64_t,5> phases{};
     std::unique_ptr<lab::mixed_weights> mixed;
+    bool cached() const { return mixed && mixed->cache; }
     void select_mixed(bool use) {
         if (use && !mixed) throw std::runtime_error("INT8 non preparato");
         if (mixed && mixed->enabled!=use) {
@@ -607,7 +608,7 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_experime
     try {
         placement eligible(d->prefer_fast ? d->maximum : 0);
         auto r=lab::measure(d->logits->src[0],d->snapshots,d->interrupted);
-        jdouble values[16]={r.q6_us,r.int8_us,r.spike_us,r.inactive,r.relative_error,r.setup_ms,
+        jdouble values[17]={r.q6_us,r.int8_us,r.spike_us,r.inactive,r.relative_error,r.setup_ms,
                             r.latency_us,r.fewer,r.compressed_us};
         if (full) {
             auto f=lab::measure_full(d->logits->src[0],d->snapshots,d->interrupted,d->active,d->pool.get());
@@ -620,7 +621,8 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_experime
             values[15]=f.threads;
         }
         d->snapshots={};
-        const int length=full ? 16 : 9;
+        const int length=full ? 17 : 10;
+        values[length-1]=r.integrated_us;
         auto result=env->NewDoubleArray(length);
         if (result) env->SetDoubleArrayRegion(result,0,length,values);
         return result;
@@ -635,22 +637,30 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         JNIEnv * env, jclass, jlong ptr, jboolean detailed) {
     auto * d=reinterpret_cast<engine *>(ptr);
     struct rusage usage{};
-    jlong values[14]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
+    jlong values[16]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
                      d ? d->batched : 0,-1,d ? d->projected_ns : 0};
-    // RSS for the model mapping only, in KiB. No access to other processes.
+    values[14]=values[15]=-1;
+    // [5] covers both weight mappings in KiB. [14] and [15] split GGUF and INT8. No access to other processes.
     // Avoid interpreting mincore residency on files owned by a document provider.
     if (d && detailed) {
         if (FILE * f=std::fopen("/proc/self/smaps","r")) {
             char line[512];
             const auto address=reinterpret_cast<uintptr_t>(d->model.file.ptr);
-            bool inside=false;
+            const auto cache_address=d->cached() ? reinterpret_cast<uintptr_t>(d->mixed->cache->ptr) : 0;
+            int slot=0;
             while (std::fgets(line,sizeof(line),f)) {
                 unsigned long long begin,end,kb;
                 if (std::sscanf(line,"%llx-%llx",&begin,&end)==2) {
-                    inside=begin==address && end-begin>=d->model.file.size;
-                } else if (inside && std::sscanf(line,"Rss: %llu",&kb)==1) {
-                    values[5]=static_cast<jlong>(kb);
-                    break;
+                    slot=0;
+                    if (begin==address && end-begin>=d->model.file.size) slot=14;
+                    if (cache_address && begin==cache_address && end-begin>=lab::packed_bytes) slot=15;
+                } else if (slot && std::sscanf(line,"Rss: %llu",&kb)==1) {
+                    values[slot]=static_cast<jlong>(kb);
+                    if (values[14]>=0 && (!cache_address || values[15]>=0)) {
+                        values[5]=values[14]+(cache_address ? values[15] : 0);
+                        break;
+                    }
+                    slot=0;
                 }
             }
             std::fclose(f);
@@ -672,16 +682,45 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         std::fclose(f);
     }
     if (d) std::copy(d->phases.begin(),d->phases.end(),values+9);
-    jlongArray result=env->NewLongArray(14);
-    if (result) { env->SetLongArrayRegion(result,0,14,values); }
+    jlongArray result=env->NewLongArray(16);
+    if (result) { env->SetLongArrayRegion(result,0,16,values); }
     return result;
+}
+
+// Called only on a fresh CPU engine. Once attached, its profile cannot
+// change until close(), including across calls with a reusable chat prefix.
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_cacheFile(
+        JNIEnv * env,jclass,jlong ptr,jstring path,jboolean create) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (!d || d->mixed || d->backend!="CPU" || !path || !d->processed.empty()) {
+        fail(env,"Richiesto un nuovo motore CPU");
+        return;
+    }
+    const char * file=env->GetStringUTFChars(path,nullptr);
+    if (!file) return;
+    try {
+        if (d->interrupted.load()) throw std::runtime_error("Interrotto");
+        if (create) {
+            lab::build_cache(file,d->model.tensors.get(),d->logits->src[0],d->interrupted);
+        } else {
+            placement eligible(d->prefer_fast ? d->maximum : 0);
+            d->configure_pool(eligible.group);
+            d->mixed=std::make_unique<lab::mixed_weights>(d->model.tensors.get(),d->graph,
+                d->logits->src[0],d->interrupted,d->requested,d->pool.get(),d->prefill,file);
+            d->select_mixed(true);
+            d->backend="CPU · INT8 locale";
+        }
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+    }
+    env->ReleaseStringUTFChars(path,file);
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_mixedWeights(
         JNIEnv * env,jclass,jlong ptr,jboolean prepare) {
     auto * d=reinterpret_cast<engine *>(ptr);
     try {
-        if (!d) throw std::runtime_error("Motore non disponibile");
+        if (!d || d->cached()) throw std::runtime_error("Motore non disponibile per il test temporaneo");
         d->select_mixed(false);
         d->mixed.reset();
         d->processed.clear();
@@ -704,6 +743,8 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
     try {
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
         std::array<jint,32> replay{};
+        if (decoder->cached() && (hybrid || baseline || collect))
+            throw std::runtime_error("Sessione INT8 isolata");
         if (hybrid || baseline) {
             if (limit!=32 || collect || reuse || !baseline || env->GetArrayLength(baseline)!=32 || !decoder->mixed)
                 throw std::runtime_error("Confronto non valido");
@@ -720,21 +761,21 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         if (env->ExceptionCheck()) { return 0; }
         jmethodID callback = env->GetMethodID(env->GetObjectClass(listener), "onStep", "(II)Z");
         if (env->ExceptionCheck()) { return 0; }
-        decoder->select_mixed(hybrid);
+        if (!decoder->cached()) decoder->select_mixed(hybrid);
         bool aborted = false;
         int skip = decoder->run(tokens, limit, reuse, [&](int id, int step) {
             const auto more = env->CallBooleanMethod(listener, callback, id, step);
             aborted = env->ExceptionCheck() || more != JNI_TRUE;
             return !aborted;
         }, baseline ? replay.data() : nullptr);
-        decoder->select_mixed(false);
+        if (!decoder->cached()) decoder->select_mixed(false);
         if (baseline) decoder->processed.clear();
         decoder->collect=false;
         if (aborted) { decoder->processed.clear(); decoder->captured=0; }
         return skip;
     } catch (const std::exception & e) {
         if (decoder) {
-            decoder->select_mixed(false);
+            if (!decoder->cached()) decoder->select_mixed(false);
             decoder->processed.clear();
             decoder->captured=0;
             decoder->collect=false;

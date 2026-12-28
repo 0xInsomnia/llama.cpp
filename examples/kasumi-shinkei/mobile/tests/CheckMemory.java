@@ -60,8 +60,8 @@ public final class CheckMemory {
         expect(!SpikeReport.allowFull(0,2500,true,false));
         expect(!SpikeReport.allowFull(0,2500,false,true));
         expect(SpikeReport.format(null).contains("non disponibile"));
-        expect(SpikeReport.format(new double[]{1,2,3,4,5,6,7,8,9,2,1,1,1,4,371,5}).contains("50,0% in meno"));
-        expect(SpikeReport.format(new double[]{1,2,3,4,5,6,7,8,9,1,2,1,1,4,371,5}).contains("100,0% in più"));
+        expect(SpikeReport.format(new double[]{1,2,3,4,5,6,7,8,9,2,1,1,1,4,371,5,7}).contains("50,0% in meno"));
+        expect(SpikeReport.format(new double[]{1,2,3,4,5,6,7,8,9,1,2,1,1,4,371,5,7}).contains("100,0% in più"));
         System.out.println("PASS: light trace, pressure replay, upper bound, thermal & lifecycle guards");
     }
 }

@@ -18,6 +18,7 @@ int main() {
         dense(w,a,d);
         int count=spiking(w,a,e);
         int onsets=latency(w,a,l);
+        if (integrated(w,a,c)!=onsets || c!=d) return 12;
         if (latency<true>(w,a,c)!=onsets || c!=d) return 7;
         if (onsets!=std::count_if(a.begin(),a.end(),[](int v){return v!=0;}) ||
             onsets>count || l!=d) return 5;
@@ -30,11 +31,14 @@ int main() {
     try { spiking(w,a,d); return 4; } catch (const std::runtime_error &) {}
     try { latency(w,a,d); return 6; } catch (const std::runtime_error &) {}
     try { latency<true>(w,a,d); return 8; } catch (const std::runtime_error &) {}
+    try { integrated(w,a,d); return 13; } catch (const std::runtime_error &) {}
     for (int k=-127;k<=127;k++) {
         a.fill(0); a[0]=int8_t(k); a[7]=int8_t(-k); a[95]=1;
         dense(w,a,d);
         latency<true>(w,a,c);
         if (c!=d) return 9;
+        integrated(w,a,c);
+        if (c!=d) return 14;
     }
     std::uniform_real_distribution<float> f(-50.f,50.f);
     for (int k=0;k<256;k++) {
@@ -45,5 +49,5 @@ int main() {
     }
     x[37]=NAN;
     try { pack_row(x,1,a); return 11; } catch (const std::runtime_error &) {}
-    std::puts("PASS: packing, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
+    std::puts("PASS: packing, integrated events, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
 }

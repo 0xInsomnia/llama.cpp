@@ -41,7 +41,7 @@ public final class CheckLab {
                 expect(expected.equals(out));
                 double[] lab=engine.spikes(true);
                 if (slots==512) {
-                    expect(lab!=null && lab.length==16);
+                    expect(lab!=null && lab.length==17);
                     for (double t:lab) expect(Double.isFinite(t) && t>=0);
                     expect(lab[0]>0 && lab[1]>0 && lab[2]>0 && lab[3]>0 && lab[3]<100);
                     expect(lab[8]>0 && lab[6]>0 && lab[7]>0 && lab[7]<=100);
@@ -52,7 +52,7 @@ public final class CheckLab {
                     expect(engine.fastCounters()[5]==-1 && engine.fastCounters()[8]>0);
                     out.clear();
                     engine.trial(prompt,true,(id,step)->{ if (id>=0) out.add(id); return true; });
-                    expect(expected.equals(out) && engine.spikes(false).length==9);
+                    expect(expected.equals(out) && engine.spikes(false).length==10);
                     System.out.println(SpikeReport.format(lab));
                 } else expect(lab==null);
                 expect(engine.spikes()==null);

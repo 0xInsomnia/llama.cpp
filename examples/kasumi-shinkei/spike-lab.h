@@ -152,6 +152,36 @@ template<bool compressed=false> inline int latency(const matrix & w,const vector
     return events;
 }
 
+// Linear integration permits summing each event's total contribution
+// directly. One onset at tick t contributes sign * (127 - t) * column.
+// This is a sparse integer multiply-add, not a hardware spike simulation.
+inline int integrated(const matrix & w,const vector128 & a,integers & out) {
+    out.fill(0);
+    int events=0;
+    for (int j=0;j<tile;j++) {
+        const int v=a[j];
+        if (!v) continue;
+        if (v==-128) throw std::runtime_error("INT8 fuori intervallo");
+        ++events;
+        const auto & col=w.column[j];
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+        for (int i=0;i<tile;i+=16) {
+            const auto x=vld1q_s8(col.data()+i);
+            const auto lo=vmovl_s8(vget_low_s8(x));
+            const auto hi=vmovl_high_s8(x);
+            auto * p=out.data()+i;
+            vst1q_s32(p,vmlal_n_s16(vld1q_s32(p),vget_low_s16(lo),int16_t(v)));
+            vst1q_s32(p+4,vmlal_high_n_s16(vld1q_s32(p+4),lo,int16_t(v)));
+            vst1q_s32(p+8,vmlal_n_s16(vld1q_s32(p+8),vget_low_s16(hi),int16_t(v)));
+            vst1q_s32(p+12,vmlal_high_n_s16(vld1q_s32(p+12),hi,int16_t(v)));
+        }
+#else
+        for (int i=0;i<tile;i++) out[i]+=v*int(col[i]);
+#endif
+    }
+    return events;
+}
+
 // Seven signed magnitude planes. Each event adds or subtracts one weight
 // column. Missing events do no weight reads. Double by addition so we never
 // shift negative signed integers. Worst case |sum| <= 128*127*127.
@@ -179,7 +209,7 @@ inline int spiking(const matrix & w,const vector128 & a,integers & out) {
 }
 
 struct result {
-    double q6_us, int8_us, spike_us, inactive, relative_error, setup_ms, latency_us, fewer, compressed_us;
+    double q6_us, int8_us, spike_us, inactive, relative_error, setup_ms, latency_us, fewer, compressed_us, integrated_us;
 };
 
 inline result measure(const ggml_tensor * head,const samples_t & xs,const std::atomic<bool> & stop) {
@@ -226,7 +256,8 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
             if (path==1) dense(w,a,sums);
             else if (path==2) spiking(w,a,sums);
             else if (path==3) latency(w,a,sums);
-            else latency<true>(w,a,sums);
+            else if (path==4) latency<true>(w,a,sums);
+            else integrated(w,a,sums);
             for (int i=0;i<tile;i++) y[i]+=s*float(sums[i]);
         }
     };
@@ -236,11 +267,14 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
         check();
         for (int b=0;b<blocks;b++) {
             vector128 a;
-            integers d,e,l,c;
+            integers d,e,l,c,integral;
             encode(x.data()+b*tile,a);
             dense(weights[b],a,d);
             fired+=spiking(weights[b],a,e);
-            onsets+=latency(weights[b],a,l);
+            int count=latency(weights[b],a,l);
+            onsets+=count;
+            if (integrated(weights[b],a,integral)!=count || d!=integral)
+                throw std::runtime_error("Errore di integrazione INT8");
             latency<true>(weights[b],a,c);
             if (d!=e || d!=l || d!=c) throw std::runtime_error("Errore di parita INT8");
         }
@@ -258,13 +292,13 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
     // All paths include activation packing. Rotate the first path and keep
     // output observable outside the timed interval, including on LTO builds.
     constexpr int repeats=9;
-    std::array<double,repeats> times[5];
+    std::array<double,repeats> times[6];
     std::array<output,samples> ys;
     volatile float sink=0;
     for (int pass=-1;pass<repeats;pass++) {
-        for (int k=0;k<5;k++) {
+        for (int k=0;k<6;k++) {
             check();
-            const int path=(pass+5+k)%5;
+            const int path=(pass+6+k)%6;
             auto begin=timer::now();
             for (int n=0;n<samples;n++) project(path,xs[n],ys[n]);
             double us=std::chrono::duration<double,std::micro>(timer::now()-begin).count()/samples;
@@ -275,6 +309,6 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
     for (auto & t:times) std::sort(t.begin(),t.end());
     return {times[0][repeats/2],times[1][repeats/2],times[2][repeats/2],
             100.*(1.-double(fired)/(samples*cols*bits)),100.*std::sqrt(error/norm),setup,times[3][repeats/2],
-            fired ? 100.*(1.-double(onsets)/fired) : 0.,times[4][repeats/2]};
+            fired ? 100.*(1.-double(onsets)/fired) : 0.,times[4][repeats/2],times[5][repeats/2]};
 }
 } // namespace shinkei::lab

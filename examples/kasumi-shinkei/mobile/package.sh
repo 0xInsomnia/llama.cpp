@@ -2,7 +2,7 @@
 # Package the ARM64 CPU library and tokenizer for local testing on Android.
 set -euo pipefail
 if [ "$#" -ne 4 ]; then
-    echo "Usage: bash package.sh libshinkei.so tokenizer.json|vocab.bin think.gguf output.apk" >&2
+    echo "Usage: bash package.sh libshinkei.so tokenizer.json|vocab.bin think.gguf|--pinned output.apk" >&2
     exit 2
 fi
 src=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +15,7 @@ mkdir -p "$work"/{classes,dex,assets,lib/arm64-v8a}
 if [[ -n ${ECJ_JAR:-} ]]; then
     java -jar "$ECJ_JAR" -proc:none -8 -warn:none -classpath "$jar" -d "$work/classes" "$src"/*.java
 else
-    javac --release 8 -encoding UTF-8 -classpath "$jar" -d "$work/classes" "$src"/*.java
+    javac -source 8 -target 8 -encoding UTF-8 -bootclasspath "${BUILD_TOOLS:-$ANDROID_HOME/build-tools/35.0.0}/core-lambda-stubs.jar:$jar" -d "$work/classes" "$src"/*.java
 fi
 d8 --min-api 28 --lib "$jar" --output "$work/dex" "$work"/classes/it/kasumi/shinkei/*.class
 if [[ "$2" == *.bin ]]; then
@@ -29,10 +29,16 @@ python3 - "$3" "$work/assets" <<'PY'
 from pathlib import Path
 import hashlib, struct, sys
 model, dest = map(Path, sys.argv[1:])
-with model.open("rb") as f:
-    digest = hashlib.file_digest(f, "sha256").hexdigest()
+if str(model) == "--pinned":
+    # Rebuild the app for the already distributed mobile GGUF.
+    size = 3704732672
+    digest = "f140b20da582b2fe2ec72a29e54df7143885113a361cbe4e5eccccecf5c1e0d5"
+else:
+    size = model.stat().st_size
+    with model.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
 (dest / "model.sha256").write_text(digest + "\n")
-(dest / "model.size").write_bytes(struct.pack(">Q", model.stat().st_size))
+(dest / "model.size").write_bytes(struct.pack(">Q", size))
 PY
 "$strip" --strip-unneeded "$1" -o "$work/lib/arm64-v8a/libshinkei.so"
 aapt2 compile --dir "$src/res" -o "$work/res.zip"

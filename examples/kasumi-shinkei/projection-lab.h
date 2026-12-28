@@ -15,7 +15,8 @@ struct alignas(16) packed_tile {
 struct projection_job {
     const ggml_tensor * head;
     const std::atomic<bool> & stop;
-    std::unique_ptr<packed_tile[]> tiles;
+    std::unique_ptr<packed_tile[]> owned;
+    const packed_tile * tiles;
     std::vector<float> scratch;
     std::array<vector128,blocks> a;
     std::array<float,blocks> factors;
@@ -24,17 +25,21 @@ struct projection_job {
     bool packing=true;
 
     projection_job(const ggml_tensor * h,const std::atomic<bool> & flag,int threads)
-        : head(h),stop(flag),tiles(new packed_tile[size_t(h->ne[1]/tile)*blocks]),
+        : head(h),stop(flag),owned(new packed_tile[size_t(h->ne[1]/tile)*blocks]),tiles(owned.get()),
           scratch(size_t(threads)*tile*cols) {}
 
-    void pack(int first,int tid) {
+    // A mapped file supplies the packed rows during ordinary INT8 inference.
+    projection_job(const ggml_tensor * h,const std::atomic<bool> & flag,const packed_tile * data)
+        : head(h),stop(flag),tiles(data),packing(false) {}
+
+    void pack_into(int first,int tid,packed_tile * dst) {
         float * fp=scratch.data()+size_t(tid)*tile*cols;
         const auto dequant=ggml_get_type_traits(head->type)->to_float;
         const auto * src=static_cast<const uint8_t *>(head->data);
         for (int i=0;i<tile;i++)
             dequant(src+size_t(first+i)*head->nb[1],fp+i*cols,cols);
         for (int b=0;b<blocks;b++) {
-            auto & t=tiles[(first/tile)*blocks+b];
+            auto & t=dst[b];
             float peak=0;
             for (int i=0;i<tile;i++) {
                 const float * row=fp+i*cols+b*tile;
@@ -66,7 +71,7 @@ struct projection_job {
             while (!job.stop.load(std::memory_order_relaxed) && !job.failed.load()) {
                 const int first=job.next.fetch_add(tile,std::memory_order_relaxed);
                 if (first>=job.head->ne[1]) break;
-                if (job.packing) job.pack(first,ith);
+                if (job.packing) job.pack_into(first,ith,job.owned.get()+(first/tile)*blocks);
                 else job.project(first,static_cast<float *>(dst->data)+first);
             }
         } catch (...) {

@@ -68,6 +68,8 @@ final class RunStats {
         return a<0 || b<a ? "n.d." : Long.toString(b-a);
     }
 
+    private static String mib(long kib) { return kib<0 ? "n.d." : (kib/1024)+" MiB"; }
+
     String finish() {
         long[] end=engine.counters();
         String reads=before[2]<0 || end[2]<before[2] ? "n.d." :
@@ -80,7 +82,8 @@ final class RunStats {
         String report="Thread "+trace+" · "+engine.backend()+gpu+
             "\n"+engine.placement()+" · Tempo CPU "+cpu+
             "\nLettura a blocchi · "+end[6]+" token"+
-            "\nGGUF in RAM · "+rss+"\nLetture app "+reads+
+            (engine.cached() ? "\nPesi in RAM · "+rss+"\nGGUF / INT8 finali · "+mib(end[14])+" / "+mib(end[15]) :
+                "\nGGUF in RAM · "+rss)+"\nLetture app "+reads+
             " · Fault maggiori "+delta(before[0],end[0]);
         // Short answers contribute a sample only for the next turn.
         if (auto && intervals>=5) policy.choose(thermal.getAsInt(),intervals*1e9/Math.max(1L,last-anchor));

@@ -88,7 +88,7 @@ final class MemoryTrace {
                     headroom.getAsInt()>=768) {
                 attempted=true;
                 int kib=hint.getAsInt();
-                action="\nAnticipo a T"+count+(loss ? " · calo GGUF" : " · pausa con fault")+
+                action="\nAnticipo a T"+count+(loss ? " · calo dei pesi" : " · pausa con fault")+
                     (kib>0 ? " · richiesti "+rss(kib) : " · non disponibile");
             } else action="\nAnticipo sospeso a T"+count+" · condizioni del sistema";
         }
@@ -125,7 +125,7 @@ final class MemoryTrace {
         String gap=slowest>0 ? "\nIntervallo massimo "+Timing.seconds(largest)+" prima di T"+slowest : "";
         if (slowest>0) gap+=phaseReport(largest,worst)+"\nIntervalli ≥450 ms · "+stalls;
         String status=interruptions.getAsInt()!=initialInterruptions ? "\nPausa app o avviso di memoria durante la prova" : "";
-        String loss=drop>=KIB ? "\nCalo massimo GGUF osservato "+rss(drop)+" a T"+dropAt : "";
+        String loss=drop>=KIB ? "\nCalo massimo dei pesi osservato "+rss(drop)+" a T"+dropAt : "";
         String summary="";
         if (detailed && count>1 && count<=limit) {
             long[] sorted=Arrays.copyOf(gaps,count-1);
