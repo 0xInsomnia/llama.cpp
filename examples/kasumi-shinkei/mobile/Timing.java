@@ -37,6 +37,9 @@ final class Timing {
             +String.format(Locale.ITALY,"%.2f tok/s",(a.count-1)*1e9/Math.max(1L,decode));
     }
 
+    long totalNanos() { return elapsed; }
+    long decodeNanos() { return count>1 ? last-first : 0; }
+
     String summary() {
         if (elapsed==0) elapsed=System.nanoTime()-start;
         return count+" token · "+rate()+" · "+seconds(elapsed)

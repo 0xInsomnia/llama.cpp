@@ -12,7 +12,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
-import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
@@ -31,6 +30,7 @@ public final class Main extends Activity {
     private static final int PAPER=0xfff9f7fe, MUTED=0xffb8b4c9, LILAC=0xffd0baff,
         DARK=0xff15131d, PANEL=0xff24212f, GREEN=0xff98e8c1;
     private static final int[] THREADS={Policy.AUTO,4,5,6,1,2,3,8};
+    private enum Mode { CHAT, PAIRED, COMPLETE, SHORT, LEGACY }
     private Policy adaptive=new Policy();
     private Button accelerator,placement;
     private boolean preferFast;
@@ -136,7 +136,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.6   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.7   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
@@ -191,14 +191,22 @@ public final class Main extends Activity {
                 .setNegativeButton("Annulla",null).setPositiveButton("Attiva",(d,w)->setGpu(true)).show();
         });
         bench.setOnClickListener(v->{
-            String[] options={"Completo · 3 × 32 e 128 token","Breve · 3 × 32 token","Cache 0.4 · 3 × 32 token"};
-            int[] choice={0};
+            String[] options={"Confronto · A/B + 128 token","Completo · 3 × 32 e 128 token",
+                    "Breve · 3 × 32 token","Cache 0.4 · 3 × 32 token"};
+            Mode[] modes={Mode.PAIRED,Mode.COMPLETE,Mode.SHORT,Mode.LEGACY};
+            int[] choice={threads==Policy.AUTO || vulkan ? 1 : 0};
             new AlertDialog.Builder(this).setTitle("Benchmark · "+Policy.label(threads))
-                .setSingleChoiceItems(options,0,(dialog,index)->choice[0]=index)
+                .setSingleChoiceItems(options,choice[0],(dialog,index)->choice[0]=index)
                 .setNegativeButton("Annulla",null)
-                .setPositiveButton("Avvia",(dialog,w)->launch(null,choice[0]!=2,choice[0]==0)).show();
+                .setPositiveButton("Avvia",(dialog,w)->{
+                    if (choice[0]==0 && (vulkan || threads==Policy.AUTO)) {
+                        status.setText("Per il confronto scegli thread fissi e spegni Vulkan.");
+                        return;
+                    }
+                    launch(null,modes[choice[0]]);
+                }).show();
         });
-        add(feed,label("Il test completo confronta Q6_K e INT8 su CPU con circa 385 MiB temporanei. Riscaldamento automatico e chat invariata.",12,MUTED),10);
+        add(feed,label("Confronto A/B · 4 prove sulla CPU, poi 128 token con i pesi originali. Circa 485 MiB temporanei. Chat invariata.",12,MUTED),10);
         select.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .putExtra(Intent.EXTRA_LOCAL_ONLY,true).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),PICK));
@@ -206,7 +214,7 @@ public final class Main extends Activity {
             if (running) { stopped=true; engine.stop(); send.setEnabled(false); status.setText("Arresto…"); return; }
             String q=prompt.getText().toString().trim();
             if (q.isEmpty()) { prompt.setError("Scrivi una domanda."); return; }
-            launch(q,true,false);
+            launch(q,Mode.CHAT);
         });
         ready();
         worker.execute(this::sample);
@@ -443,7 +451,8 @@ public final class Main extends Activity {
             if (follow) bottom();
         });
     }
-    private void launch(String question,boolean adaptiveCache,boolean extended) {
+    private void launch(String question,Mode mode) {
+        final boolean adaptiveCache=mode!=Mode.LEGACY;
         if (running || model==null) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(prompt.getWindowToken(),0);
         busy();
@@ -459,7 +468,8 @@ public final class Main extends Activity {
         final boolean useGpu=vulkan, fastCores=preferFast;
         final boolean quick=fast;
         final boolean test=question==null;
-        String action=test ? (extended ? "Completo · 3 × 32 + 128" : "Breve · 3 × 32") : (quick ? "Fast" : "Think");
+        String action=mode==Mode.PAIRED ? "Confronto · A/B + 128" :
+                test ? (mode==Mode.COMPLETE ? "Completo · 3 × 32 + 128" : "Breve · 3 × 32") : (quick ? "Fast" : "Think");
         add(feed,label(action+"  ·  "+Policy.label(profile),13,LILAC),14);
         TextView output=label("",test ? 14 : 18,PAPER);
         output.setTextIsSelectable(true); add(feed,output,6);
@@ -489,7 +499,7 @@ public final class Main extends Activity {
                 engine.preferFast(fastCores);
                 String setup=(warm ? "Motore già aperto" : "Preparazione "+Timing.seconds(System.nanoTime()-start));
                 setup+=" · Cache "+engine.capacity();
-                if (test) benchmark(output,stats,setup,profile,adaptiveCache,extended);
+                if (test) benchmark(output,stats,setup,profile,mode);
                 else generate(turn,quick,output,stats,setup,start,profile);
                 if (useGpu && engine.backend().startsWith("CPU")) {
                     runOnUiThread(()->{
@@ -513,7 +523,6 @@ public final class Main extends Activity {
         run.monitor(this::headroom,this::interruptions,false,true);
         Timing timing=new Timing();
         long[] firstText={0};
-        long[] nextSample={SystemClock.elapsedRealtime()+5000};
         int reused=engine.run(turn.prompt,limit,true,(id,step)->{
             if (stopped) return false;
             if (id<0) progress("Lettura · "+step+" / "+turn.prompt.length+" · "+run.active());
@@ -529,10 +538,6 @@ public final class Main extends Activity {
                 progress((turn.answering ? "Risposta" : "Elaborazione")+" · "+turn.count+" / "+limit+" · "+timing.rate()+" · "+run.active());
             }
             run.step(id,step);
-            if (SystemClock.elapsedRealtime()>=nextSample[0]) {
-                sample();
-                nextSample[0]=SystemClock.elapsedRealtime()+5000;
-            }
             return !stopped;
         });
         String total=Timing.seconds(System.nanoTime()-start);
@@ -557,17 +562,20 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.6",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.7",report))).show());
         });
         progress(note);
     }
 
-    private void benchmark(TextView output,TextView stats,String setup,int threads,boolean adaptiveCache,boolean extended) {
+    private void benchmark(TextView output,TextView stats,String setup,int threads,Mode mode) {
+        final boolean paired=mode==Mode.PAIRED;
+        final boolean extended=mode==Mode.COMPLETE || paired;
+        final boolean adaptiveCache=mode!=Mode.LEGACY;
         // Fixed prompt, reset each trial, no chat mutation or text rendering.
         int[] ids=bpe.prompt("quanto fa 4+4",false);
         int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.6 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.7 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -577,41 +585,54 @@ public final class Main extends Activity {
         report.append("\n\nRiscaldamento escluso · ").append(Timing.seconds(System.nanoTime()-begin))
               .append("\n").append(warmup.finish()).append("\n").append(sample());
         update(output,report.toString());
-        Timing[] times=new Timing[3];
         int[] reference=new int[32];
-        for (int i=1;i<=3 && !stopped;i++) {
-            final int trial=i;
-            RunStats run=new RunStats(engine,benchmarkPolicy,threads,()->Device.thermalLevel(this));
-            run.monitor(this::headroom,this::interruptions,true,adaptiveCache);
-            Timing timing=times[i-1]=new Timing();
-            engine.trial(ids,!extended && trial==3,(id,step)->{
-                if (stopped) return false;
-                if (id>=0) {
-                    if (trial==3) reference[timing.count]=id;
-                    timing.token();
-                }
-                run.step(id,step);
-                progress("Prova "+trial+" / 3 · "+run.active()+" · "+(id<0 ? "lettura" : timing.count+" / 32 · "+timing.rate()));
-                return !stopped;
-            });
-            if (stopped) break;
-            report.append("\n\nProva ").append(i).append("  ·  ").append(timing.summary())
-                  .append("\n").append(run.finish()).append("\n").append(sample())
-                  .append("\n").append(Device.clocks());
+        boolean readyForLong=true;
+        if (paired) {
+            inProbe=true;
+            try {
+                readyForLong=Comparison.run(engine,ids,threads,reference,
+                        ()->Device.thermalLevel(this),this::headroom,this::interruptions,
+                        ()->stopped || !foreground || pauses!=startPauses || memoryWarnings!=startWarnings,
+                        this::progress,value->update(output,value),report);
+            } finally { inProbe=false; }
+            report.append("\n").append(sample());
             update(output,report.toString());
-            if (timing.count!=32) {
-                progress("Risposta terminata prima di 32 token. Prove non confrontabili.");
-                return;
+        } else {
+            Timing[] times=new Timing[3];
+            for (int i=1;i<=3 && !stopped;i++) {
+                final int trial=i;
+                RunStats run=new RunStats(engine,benchmarkPolicy,threads,()->Device.thermalLevel(this));
+                run.monitor(this::headroom,this::interruptions,true,adaptiveCache);
+                Timing timing=times[i-1]=new Timing();
+                engine.trial(ids,!extended && trial==3,(id,step)->{
+                    if (stopped) return false;
+                    if (id>=0) {
+                        if (trial==3) reference[timing.count]=id;
+                        timing.token();
+                    }
+                    run.step(id,step);
+                    progress("Prova "+trial+" / 3 · "+run.active()+" · "+(id<0 ? "lettura" : timing.count+" / 32 · "+timing.rate()));
+                    return !stopped;
+                });
+                if (stopped) break;
+                report.append("\n\nProva ").append(i).append("  ·  ").append(timing.summary())
+                      .append("\n").append(run.finish()).append("\n").append(sample())
+                      .append("\n").append(Device.clocks());
+                update(output,report.toString());
+                if (timing.count!=32) {
+                    progress("Risposta terminata prima di 32 token. Prove non confrontabili.");
+                    return;
+                }
             }
+            if (stopped) return;
+            report.append("\n\n").append(Timing.medians(times[0],times[1],times[2]));
+            update(output,report.toString());
         }
-        if (stopped) return;
-        report.append("\n\n").append(Timing.medians(times[0],times[1],times[2]));
-        update(output,report.toString());
         boolean interrupted=pauses!=startPauses || memoryWarnings!=startWarnings;
-        boolean longRun=extended && !interrupted && foreground && Device.thermalLevel(this)<3;
+        boolean longRun=extended && readyForLong && !stopped && !interrupted && foreground && Device.thermalLevel(this)<3;
         if (longRun) {
-            // The long trial precedes temporary weight packing and never enters
-            // the 32-token medians. Re-evaluate the same input from a clean state.
+            // Run with the original weights after any mixed buffers are released.
+            // This independent sequence stays outside all short-trial statistics.
             RunStats run=new RunStats(engine,benchmarkPolicy,threads,()->Device.thermalLevel(this));
             run.monitor(this::headroom,this::interruptions,128,true);
             Timing timing=new Timing();
@@ -630,12 +651,12 @@ public final class Main extends Activity {
                 return !stopped;
             });
             report.append("\n\nDurata · ").append(timing.summary()).append("\n").append(run.finish());
-            if (timing.count>=32) report.append("\nToken uguali alla prova 3 · ").append(same[0]).append("/32");
+            if (timing.count>=32) report.append(paired ? "\nToken uguali ad A1 · " : "\nToken uguali alla prova 3 · ").append(same[0]).append("/32");
             if (timing.count<128) report.append("\nProva parziale · interruzione o fine risposta");
             report.append("\n").append(sample()).append("\n").append(Device.clocks());
             longRun=timing.count==128;
             update(output,report.toString());
-        } else if (extended) {
+        } else if (extended && readyForLong) {
             report.append("\n\nProva lunga sospesa · pausa, memoria o temperatura");
         }
         if (!stopped && (!extended || longRun)) {
@@ -643,9 +664,9 @@ public final class Main extends Activity {
             try {
                 int level=Device.thermalLevel(this);
                 int free=headroom();
-                boolean full=extended && SpikeReport.allowFull(level,free,
+                boolean full=mode==Mode.COMPLETE && SpikeReport.allowFull(level,free,
                         pauses!=startPauses || memoryWarnings!=startWarnings,vulkan);
-                if (extended && !full) report.append("\n\nINT8 completo escluso · term. ").append(level)
+                if (mode==Mode.COMPLETE && !full) report.append("\n\nINT8 completo escluso · term. ").append(level)
                     .append(" · margine ").append(free).append(" MiB · Vulkan ").append(vulkan ? "sì" : "no");
                 if (!foreground || stopped || level>=3 || memoryWarnings!=startWarnings)
                     report.append("\n\nTest impulsi sospeso");
@@ -661,12 +682,12 @@ public final class Main extends Activity {
               .append(" · Avvisi memoria ").append(memoryWarnings-startWarnings);
         String result=report.toString();
         update(output,result);
-        update(stats,"T indica il token. Fault maggiori/minori di tutta l’app. Uscita in ms per token. P95 indica il tempo entro cui si conclude il 95% degli intervalli. Le prove sperimentali sono escluse dalle mediane.");
+        update(stats,"T indica il token. I fault riguardano tutta l’app. Per la pausa massima separo i 36 livelli, l’uscita e il tempo restante. P95 è il 95° percentile degli intervalli.");
         runOnUiThread(()->{
             Button copy=button("Copia risultati");
             copy.setOnClickListener(v->{
                 getSystemService(ClipboardManager.class).setPrimaryClip(
-                    ClipData.newPlainText("Shinkei Lab 0.6 · Benchmark",result));
+                    ClipData.newPlainText("Shinkei Lab 0.7 · Benchmark",result));
                 copy.setText("Risultati copiati");
             });
             add(feed,copy,6);

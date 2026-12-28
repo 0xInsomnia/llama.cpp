@@ -20,7 +20,7 @@
 #include <functional>
 #ifdef SHINKEI_JNI
 #include <jni.h>
-#include "projection-lab.h"
+#include "mixed-lab.h"
 #endif
 #include <iostream>
 #include <memory>
@@ -122,6 +122,24 @@ struct weights {
     }
 };
 
+#ifdef SHINKEI_JNI
+// Sample at the boundaries of each native decode phase. Process counters
+// include the GGML pool. Keep only the most recent token, without text.
+struct phase_sample {
+    std::chrono::steady_clock::time_point at;
+    int64_t faults=-1,cpu=-1;
+    phase_sample() : at(std::chrono::steady_clock::now()) {
+        struct rusage u{};
+        if (!getrusage(RUSAGE_SELF,&u)) {
+            faults=u.ru_majflt;
+            cpu=1000000LL*(u.ru_utime.tv_sec+u.ru_stime.tv_sec)+
+                u.ru_utime.tv_usec+u.ru_stime.tv_usec;
+        }
+    }
+    static int64_t delta(int64_t a,int64_t b) { return a<0 || b<a ? -1 : b-a; }
+};
+#endif
+
 // Single owner, serialized by the Java worker. Mapping, graph, thread pool
 // and recurrent storage survive turns. No pointers into Java memory are kept.
 struct engine {
@@ -158,6 +176,16 @@ struct engine {
     bool collect=false;
     int captured=0;
     lab::samples_t snapshots{};
+    std::array<int64_t,5> phases{};
+    std::unique_ptr<lab::mixed_weights> mixed;
+    void select_mixed(bool use) {
+        if (use && !mixed) throw std::runtime_error("INT8 non preparato");
+        if (mixed && mixed->enabled!=use) {
+            mixed->select(use);
+            processed.clear();
+            active=0; // Recompute work sizes after changing weight types.
+        }
+    }
 #endif
     std::string backend="CPU";
 #ifdef SHINKEI_VULKAN
@@ -307,6 +335,9 @@ struct engine {
             };
             job->abort_callback_data=this;
         }
+#ifdef SHINKEI_JNI
+        if (mixed && mixed->enabled) mixed->prepare(requested,pool.get());
+#endif
         active=requested;
     }
 
@@ -328,6 +359,8 @@ struct engine {
     int project() {
         ++projections;
 #ifdef SHINKEI_JNI
+        if (mixed && mixed->enabled)
+            return greedy(mixed->project(static_cast<const float *>(features->data)));
         // Explicit final benchmark trial only. Never sample ordinary chat.
         if (collect && projections%8==0 && captured<lab::samples) {
             std::memcpy(snapshots[captured++].data(),features->data,width*sizeof(float));
@@ -364,7 +397,7 @@ struct engine {
     }
 
     int run(const std::vector<int> & prompt, int limit, bool reuse,
-            const std::function<bool(int,int)> & progress) {
+            const std::function<bool(int,int)> & progress, const int * replay=nullptr) {
         if (prompt.empty() || limit < 1 || limit > capacity ||
             prompt.size() + limit - 1 > size_t(capacity)) {
             throw std::runtime_error("Invalid prompt or generation limit");
@@ -406,6 +439,9 @@ struct engine {
                 next=prompt[pos+1];
                 continue;
             }
+#ifdef SHINKEI_JNI
+            const phase_sample begin_body;
+#endif
             ggml_set_i32_1d(id, 0, next);
             prepare_token(global[0],pos);
             prepare_token(ring[0],pos);
@@ -419,13 +455,27 @@ struct engine {
                 next = prompt[pos+1];
                 continue;
             }
+#ifdef SHINKEI_JNI
+            const phase_sample begin_head;
+#endif
             const auto before=std::chrono::steady_clock::now();
             next=project();
             projected_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now()-before).count();
-            if (next == 151645 || next == 151643) { break; }
+#ifdef SHINKEI_JNI
+            const phase_sample finish;
+            phases={std::chrono::duration_cast<std::chrono::nanoseconds>(begin_head.at-begin_body.at).count(),
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(finish.at-begin_head.at).count(),
+                    phase_sample::delta(begin_body.faults,begin_head.faults),
+                    phase_sample::delta(begin_head.faults,finish.faults),
+                    phase_sample::delta(begin_body.cpu,finish.cpu)};
+#endif
+            if (!replay && (next == 151645 || next == 151643)) { break; }
             ++emitted;
             if (!progress(next, pos+1)) { break; }
+            // In a paired test score the actual choice, then feed the baseline
+            // ID even if the candidate diverged. Normal chat never replays.
+            if (replay) next=replay[emitted-1];
         }
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         std::fprintf(stderr, "steps=%d emitted=%d seconds=%.3f steps/s=%.2f\n", steps, emitted, seconds, steps/seconds);
@@ -557,20 +607,20 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_experime
     try {
         placement eligible(d->prefer_fast ? d->maximum : 0);
         auto r=lab::measure(d->logits->src[0],d->snapshots,d->interrupted);
-        jdouble values[15]={r.q6_us,r.int8_us,r.spike_us,r.inactive,r.relative_error,r.setup_ms,
-                            r.latency_us,r.fewer};
+        jdouble values[16]={r.q6_us,r.int8_us,r.spike_us,r.inactive,r.relative_error,r.setup_ms,
+                            r.latency_us,r.fewer,r.compressed_us};
         if (full) {
             auto f=lab::measure_full(d->logits->src[0],d->snapshots,d->interrupted,d->active,d->pool.get());
-            values[8]=f.q6_ms;
-            values[9]=f.int8_ms;
-            values[10]=f.setup_ms;
-            values[11]=f.relative_error;
-            values[12]=f.matches;
-            values[13]=f.mib;
-            values[14]=f.threads;
+            values[9]=f.q6_ms;
+            values[10]=f.int8_ms;
+            values[11]=f.setup_ms;
+            values[12]=f.relative_error;
+            values[13]=f.matches;
+            values[14]=f.mib;
+            values[15]=f.threads;
         }
         d->snapshots={};
-        const int length=full ? 15 : 8;
+        const int length=full ? 16 : 9;
         auto result=env->NewDoubleArray(length);
         if (result) env->SetDoubleArrayRegion(result,0,length,values);
         return result;
@@ -585,7 +635,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         JNIEnv * env, jclass, jlong ptr, jboolean detailed) {
     auto * d=reinterpret_cast<engine *>(ptr);
     struct rusage usage{};
-    jlong values[9]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
+    jlong values[14]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
                      d ? d->batched : 0,-1,d ? d->projected_ns : 0};
     // RSS for the model mapping only, in KiB. No access to other processes.
     // Avoid interpreting mincore residency on files owned by a document provider.
@@ -621,16 +671,46 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         }
         std::fclose(f);
     }
-    jlongArray result=env->NewLongArray(9);
-    if (result) { env->SetLongArrayRegion(result,0,9,values); }
+    if (d) std::copy(d->phases.begin(),d->phases.end(),values+9);
+    jlongArray result=env->NewLongArray(14);
+    if (result) { env->SetLongArrayRegion(result,0,14,values); }
     return result;
 }
 
+extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_mixedWeights(
+        JNIEnv * env,jclass,jlong ptr,jboolean prepare) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    try {
+        if (!d) throw std::runtime_error("Motore non disponibile");
+        d->select_mixed(false);
+        d->mixed.reset();
+        d->processed.clear();
+        if (!prepare) return 0;
+        if (d->backend!="CPU" || !d->pool || d->active<=0 || d->interrupted.load())
+            throw std::runtime_error("Richiesta CPU pronta");
+        placement eligible(d->prefer_fast ? d->maximum : 0);
+        d->mixed=std::make_unique<lab::mixed_weights>(d->model.tensors.get(),d->graph,
+            d->logits->src[0],d->interrupted,d->active,d->pool.get());
+        return d->mixed->bytes;
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return 0;
+    }
+}
+
 extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
-        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jboolean collect, jobject listener) {
+        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jboolean collect, jboolean hybrid, jintArray baseline, jobject listener) {
     auto * decoder = reinterpret_cast<engine *>(ptr);
     try {
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
+        std::array<jint,32> replay{};
+        if (hybrid || baseline) {
+            if (limit!=32 || collect || reuse || !baseline || env->GetArrayLength(baseline)!=32 || !decoder->mixed)
+                throw std::runtime_error("Confronto non valido");
+            env->GetIntArrayRegion(baseline,0,32,replay.data());
+            if (env->ExceptionCheck()) return 0;
+            for (int id:replay) if (id<0 || id>=vocab) throw std::runtime_error("Riferimento non valido");
+        }
         decoder->interrupted.store(false,std::memory_order_relaxed);
         decoder->collect=collect && !reuse && (limit==32 || limit==128);
         decoder->captured=0;
@@ -640,17 +720,21 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         if (env->ExceptionCheck()) { return 0; }
         jmethodID callback = env->GetMethodID(env->GetObjectClass(listener), "onStep", "(II)Z");
         if (env->ExceptionCheck()) { return 0; }
+        decoder->select_mixed(hybrid);
         bool aborted = false;
         int skip = decoder->run(tokens, limit, reuse, [&](int id, int step) {
             const auto more = env->CallBooleanMethod(listener, callback, id, step);
             aborted = env->ExceptionCheck() || more != JNI_TRUE;
             return !aborted;
-        });
+        }, baseline ? replay.data() : nullptr);
+        decoder->select_mixed(false);
+        if (baseline) decoder->processed.clear();
         decoder->collect=false;
         if (aborted) { decoder->processed.clear(); decoder->captured=0; }
         return skip;
     } catch (const std::exception & e) {
         if (decoder) {
+            decoder->select_mixed(false);
             decoder->processed.clear();
             decoder->captured=0;
             decoder->collect=false;

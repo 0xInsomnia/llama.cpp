@@ -40,11 +40,35 @@ inline int8_t quant(float f,float scale) {
     if (!std::isfinite(f) || !(scale>0)) throw std::runtime_error("Attivazione non valida");
     return int8_t(std::clamp(std::round(f/scale),-127.f,127.f));
 }
+// FCVTAS rounds halves away from zero like std::round. Keep division
+// (instead of a reciprocal approximation) for the scalar quantizer's ties.
+inline void pack_row(const float * x,float scale,vector128 & a) {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    if (!(scale>0) || !std::isfinite(scale)) throw std::runtime_error("Scala non valida");
+    const auto divisor=vdupq_n_f32(scale);
+    uint32x4_t valid=vdupq_n_u32(~0u);
+    for (int j=0;j<tile;j+=8) {
+        auto group=[&](int pos) {
+            const auto v=vld1q_f32(x+pos);
+            valid=vandq_u32(valid,vcleq_f32(vabsq_f32(v),vdupq_n_f32(3.402823466e38f)));
+            const auto i=vcvtaq_s32_f32(vdivq_f32(v,divisor));
+            return vqmovn_s32(vmaxq_s32(i,vdupq_n_s32(-127)));
+        };
+        const auto lo=group(j);
+        const auto hi=group(j+4);
+        vst1_s8(a.data()+j,vqmovn_s16(vcombine_s16(lo,hi)));
+    }
+    if (!vminvq_u32(valid)) throw std::runtime_error("Attivazione non valida");
+#else
+    for (int j=0;j<tile;j++) a[j]=quant(x[j],scale);
+#endif
+}
+
 inline float encode(const float * x,vector128 & a) {
     float peak=0;
     for (int j=0;j<tile;j++) peak=std::max(peak,std::abs(x[j]));
     const float s=scale_for(peak);
-    for (int j=0;j<tile;j++) a[j]=quant(x[j],s);
+    pack_row(x,s,a);
     return s;
 }
 
@@ -80,7 +104,7 @@ inline void dense(const matrix & w,const vector128 & a,integers & out) {
 // current at tick 127-k. It persists for the last k integration ticks.
 // Each column is read once at most. A current fits in 16 bits (128*127).
 // This is an integer time code with no learned dynamics.
-inline int latency(const matrix & w,const vector128 & a,integers & out) {
+template<bool compressed=false> inline int latency(const matrix & w,const vector128 & a,integers & out) {
     std::array<int,128> first;
     std::array<int,tile> next;
     first.fill(-1);
@@ -96,7 +120,7 @@ inline int latency(const matrix & w,const vector128 & a,integers & out) {
     }
     alignas(32) int16_t current[tile]={};
     out.fill(0);
-    for (int k=peak;k>0;k--) {
+    for (int k=peak;k>0;) {
         for (int j=first[k];j>=0;j=next[j]) {
             const auto & col=w.column[j];
             if (a[j]<0) {
@@ -105,7 +129,25 @@ inline int latency(const matrix & w,const vector128 & a,integers & out) {
                 for (int i=0;i<tile;i++) current[i]+=col[i];
             }
         }
-        for (int i=0;i<tile;i++) out[i]+=current[i];
+        // The current is constant until the next onset. Integrate the
+        // whole empty interval in one step. Widen before multiplying.
+        int lower=k-1;
+        if constexpr (compressed) {
+            while (lower && first[lower]<0) --lower;
+        }
+        const int span=k-lower;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+        for (int i=0;i<tile;i+=8) {
+            auto c=vld1q_s16(current+i);
+            auto lo=vmlal_n_s16(vld1q_s32(out.data()+i),vget_low_s16(c),int16_t(span));
+            auto hi=vmlal_high_n_s16(vld1q_s32(out.data()+i+4),c,int16_t(span));
+            vst1q_s32(out.data()+i,lo);
+            vst1q_s32(out.data()+i+4,hi);
+        }
+#else
+        for (int i=0;i<tile;i++) out[i]+=int32_t(current[i])*span;
+#endif
+        k=lower;
     }
     return events;
 }
@@ -137,7 +179,7 @@ inline int spiking(const matrix & w,const vector128 & a,integers & out) {
 }
 
 struct result {
-    double q6_us, int8_us, spike_us, inactive, relative_error, setup_ms, latency_us, fewer;
+    double q6_us, int8_us, spike_us, inactive, relative_error, setup_ms, latency_us, fewer, compressed_us;
 };
 
 inline result measure(const ggml_tensor * head,const samples_t & xs,const std::atomic<bool> & stop) {
@@ -183,7 +225,8 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
             const float s=encode(x.data()+b*tile,a)*w.scale;
             if (path==1) dense(w,a,sums);
             else if (path==2) spiking(w,a,sums);
-            else latency(w,a,sums);
+            else if (path==3) latency(w,a,sums);
+            else latency<true>(w,a,sums);
             for (int i=0;i<tile;i++) y[i]+=s*float(sums[i]);
         }
     };
@@ -193,12 +236,13 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
         check();
         for (int b=0;b<blocks;b++) {
             vector128 a;
-            integers d,e,l;
+            integers d,e,l,c;
             encode(x.data()+b*tile,a);
             dense(weights[b],a,d);
             fired+=spiking(weights[b],a,e);
             onsets+=latency(weights[b],a,l);
-            if (d!=e || d!=l) throw std::runtime_error("Errore di parita INT8");
+            latency<true>(weights[b],a,c);
+            if (d!=e || d!=l || d!=c) throw std::runtime_error("Errore di parita INT8");
         }
         output ref,actual;
         project(0,x,ref);
@@ -214,13 +258,13 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
     // All paths include activation packing. Rotate the first path and keep
     // output observable outside the timed interval, including on LTO builds.
     constexpr int repeats=9;
-    std::array<double,repeats> times[4];
+    std::array<double,repeats> times[5];
     std::array<output,samples> ys;
     volatile float sink=0;
     for (int pass=-1;pass<repeats;pass++) {
-        for (int k=0;k<4;k++) {
+        for (int k=0;k<5;k++) {
             check();
-            const int path=(pass+4+k)%4;
+            const int path=(pass+5+k)%5;
             auto begin=timer::now();
             for (int n=0;n<samples;n++) project(path,xs[n],ys[n]);
             double us=std::chrono::duration<double,std::micro>(timer::now()-begin).count()/samples;
@@ -231,6 +275,6 @@ inline result measure(const ggml_tensor * head,const samples_t & xs,const std::a
     for (auto & t:times) std::sort(t.begin(),t.end());
     return {times[0][repeats/2],times[1][repeats/2],times[2][repeats/2],
             100.*(1.-double(fired)/(samples*cols*bits)),100.*std::sqrt(error/norm),setup,times[3][repeats/2],
-            fired ? 100.*(1.-double(onsets)/fired) : 0.};
+            fired ? 100.*(1.-double(onsets)/fired) : 0.,times[4][repeats/2]};
 }
 } // namespace shinkei::lab

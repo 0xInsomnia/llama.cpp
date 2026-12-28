@@ -34,7 +34,7 @@ public final class CheckDuration {
                     throw new AssertionError("Different prefix");
             }
             double[] lab=engine.spikes(true);
-            if (lab==null || lab.length!=15 || lab[12]<0 || lab[12]>4 || engine.spikes()!=null)
+            if (lab==null || lab.length!=16 || lab[13]<0 || lab[13]>4 || engine.spikes()!=null)
                 throw new AssertionError("Extended experiment");
             System.out.println(SpikeReport.format(lab));
             engine.trial(prompt,128,true,(id,step)->false);

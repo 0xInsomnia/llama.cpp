@@ -7,7 +7,7 @@ namespace shinkei::lab {
 
 // This allocation is temporary and lives only in the extended benchmark.
 // Keep one orientation. The single-thread spike probe needs both.
-struct packed_tile {
+struct alignas(16) packed_tile {
     tile_data weights;
     float scale;
 };
@@ -44,7 +44,7 @@ struct projection_job {
             if (!(t.scale>0)) throw std::runtime_error("Scala INT8 non valida");
             for (int i=0;i<tile;i++) {
                 const float * row=fp+i*cols+b*tile;
-                for (int j=0;j<tile;j++) t.weights[i][j]=quant(row[j],t.scale);
+                pack_row(row,t.scale,t.weights[i]);
             }
         }
     }

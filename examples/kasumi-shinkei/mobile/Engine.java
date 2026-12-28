@@ -14,8 +14,9 @@ final class Engine implements AutoCloseable {
     private static native long[] metrics(long ptr,boolean detailed);
     private static native int readAhead(long ptr);
     private static native double[] experiment(long ptr,boolean full);
+    private static native long mixedWeights(long ptr,boolean prepare);
     private static native void destroy(long ptr);
-    private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, Listener listener);
+    private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, boolean hybrid, int[] baseline, Listener listener);
 
     private int threads,capacity;
 
@@ -64,7 +65,12 @@ final class Engine implements AutoCloseable {
     int trial(int[] prompt,int limit,boolean capture,Listener listener) {
         if (limit!=32 && limit!=128) throw new IllegalArgumentException();
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,limit,false,capture,listener);
+        return decode(handle,prompt,limit,false,capture,false,null,listener);
+    }
+    long packMixed() { return mixedWeights(handle,true); }
+    void releaseMixed() { if (handle!=0) mixedWeights(handle,false); }
+    int compare(int[] prompt,boolean mixed,int[] baseline,Listener listener) {
+        return decode(handle,prompt,32,false,false,mixed,baseline,listener);
     }
 
     // Warm both graphs and the output projection without retaining a
@@ -75,7 +81,7 @@ final class Engine implements AutoCloseable {
 
     int run(int[] prompt, int limit, boolean reuse, Listener listener) {
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,limit,reuse,false,listener);
+        return decode(handle,prompt,limit,reuse,false,false,null,listener);
     }
 
     @Override public void close() {

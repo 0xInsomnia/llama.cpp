@@ -15,8 +15,11 @@ final class MemoryTrace {
     private final StringBuilder rows=new StringBuilder();
     private final long[] gaps;
     private int count,prev,slowest,dropAt,scans;
-    private long anchor,last,largest,peak,drop,major,minor,head,overhead;
-    private boolean extra,attempted;
+    private long last,largest,peak,drop,major,minor,head,overhead;
+    private boolean attempted;
+    private int stalls,lastScan=-32;
+    private long[] worst;
+    private long intervalNanos;
     private String action="";
 
     MemoryTrace(long[] before,Supplier<long[]> counters,Supplier<long[]> fast,IntSupplier thermal,
@@ -60,36 +63,39 @@ final class MemoryTrace {
         count++;
         long gap=last==0 ? 0 : now-last;
         if (count>1 && count<=limit) gaps[count-2]=gap;
-        if (gap>largest) { largest=gap; slowest=count; }
-        last=now;
+        // A cheap snapshot is available for *every* token. No smaps or
+        // storage I/O here. This keeps the phase split even after a prior spike.
+        long[] snap=fast.get();
+        if (gap>largest) { largest=gap; slowest=count; worst=snap; }
+        intervalNanos+=gap;
         boolean stalled=gap>=450000000L;
-        if (count!=1 && count%stride!=0 && (!stalled || extra)) return;
-        // A cheap process snapshot for ordinary intervals. Do not walk the
-        // full file mapping on every sample. Recheck it on the first stall
-        // or surge in major faults. The final snapshot comes from RunStats.
-        long[] snap=count==1 ? counters.get() : fast.get();
-        boolean surge=major>=0 && snap[0]-major>=8192;
-        boolean scan=count==1;
-        if (count!=1 && count!=limit && !extra && (stalled || surge)) {
-            snap=counters.get();
-            scan=extra=true;
+        if (stalled) stalls++;
+        boolean surge=snap[11]>=8192;
+        boolean scan=adaptive && count!=limit && count-lastScan>=32 && scans<2 &&
+                (stalled || (count>1 && surge));
+        if (count!=1 && count%stride!=0 && !scan && count!=limit) {
+            last=System.nanoTime();
+            overhead+=last-now;
+            return;
         }
-        if (scan) scans++;
+        if (scan) { snap=counters.get(); scans++; lastScan=count; }
         long used=snap[5],faults=snap[0];
         int level=thermal.getAsInt();
         observe(used,count);
-        if (used>=0 && peak-used>=DROP && adaptive && !attempted && count!=limit) {
+        boolean loss=used>=0 && peak-used>=DROP;
+        if (scan && (loss || (stalled && surge)) && !attempted) {
             if (level>=0 && level<2 && interruptions.getAsInt()==initialInterruptions &&
                     headroom.getAsInt()>=768) {
                 attempted=true;
                 int kib=hint.getAsInt();
-                action="\nAnticipo a T"+count+(kib>0 ? " · richiesti "+rss(kib) : " · non disponibile");
+                action="\nAnticipo a T"+count+(loss ? " · calo GGUF" : " · pausa con fault")+
+                    (kib>0 ? " · richiesti "+rss(kib) : " · non disponibile");
             } else action="\nAnticipo sospeso a T"+count+" · condizioni del sistema";
         }
         if (detailed) {
             rows.append("\nT").append(count);
             if (prev>0) rows.append(String.format(Locale.ITALY," · %.2f tok/s",
-                (count-prev)*1e9/Math.max(1L,now-anchor)));
+                (count-prev)*1e9/Math.max(1L,intervalNanos)));
             if (scan) rows.append(" · ").append(rss(used));
             rows.append(" · fault ").append(delta(major,faults)).append("/").append(delta(minor,snap[1]));
             rows.append(String.format(Locale.ITALY," · uscita %.1f ms",(snap[8]-head)/1e6/(count-prev)));
@@ -99,14 +105,25 @@ final class MemoryTrace {
         minor=snap[1];
         head=snap[8];
         prev=count;
-        last=anchor=System.nanoTime();
+        intervalNanos=0;
+        last=System.nanoTime();
         overhead+=last-now;
+    }
+
+    static String phaseReport(long gap,long[] m) {
+        if (m==null) return "";
+        long residual=Math.max(0L,gap-m[9]-m[10]);
+        return String.format(Locale.ITALY,
+            "\nCorpo %.1f ms · uscita %.1f ms · altro %.1f ms\nFault maggiori corpo/uscita %s/%s · CPU %s",
+            m[9]/1e6,m[10]/1e6,residual/1e6,delta(0,m[11]),delta(0,m[12]),
+            m[13]<0 ? "n.d." : Timing.seconds(m[13]*1000L));
     }
 
     String finish(long endRss) {
         if (count==0) return "";
         observe(endRss,count);
         String gap=slowest>0 ? "\nIntervallo massimo "+Timing.seconds(largest)+" prima di T"+slowest : "";
+        if (slowest>0) gap+=phaseReport(largest,worst)+"\nIntervalli ≥450 ms · "+stalls;
         String status=interruptions.getAsInt()!=initialInterruptions ? "\nPausa app o avviso di memoria durante la prova" : "";
         String loss=drop>=KIB ? "\nCalo massimo GGUF osservato "+rss(drop)+" a T"+dropAt : "";
         String summary="";

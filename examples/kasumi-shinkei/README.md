@@ -13,21 +13,27 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.6 · Shinkei Lab
+## Android 0.7 · Shinkei Lab
 
-Version code 7 uses a separate application ID (`it.kasumi.shinkei.lab`) and
-signing identity. It installs alongside 0.5. Keep the existing app and
-GGUF. Open **Shinkei Lab 0.6 → Apri il modello GGUF** and grant access to
-that file once. Lab verifies the same size, hash and vocabulary and maps the
-file in place. Older app permissions and preferences stay with the older app.
-Keep the Lab signing material outside the repository for future Lab updates.
+Version code 8 updates Lab 0.6 in place with the same application ID
+(`it.kasumi.shinkei.lab`) and signing identity. Keep Lab installed and
+retain the original GGUF in its existing location. The update uses the
+same verified model and vocabulary. If the file was moved, select it
+again with **Apri il modello GGUF**. Lab can coexist with Shinkei 0.5,
+which has a separate application ID. Keep signing material outside Git.
 
 ### Phone benchmark
 
 Choose **Bilanciata · 5**, **Core · Android**, **Vulkan · Spento** and
-**Benchmark → Completo → Avvia**. Leave the app in the foreground. Copy the
-whole report with **Copia risultati**. Every mode starts with a warm-up.
+**Benchmark → Confronto · A/B + 128 token → Avvia**. Leave the app in the
+foreground. Copy the whole report with **Copia risultati**. Every mode
+starts with a warm-up. Use similar starting temperatures and background
+workloads when comparing reports.
 
+- **Confronto** runs four independent 32-token sequences on the CPU in
+  A1, B1, B2, A2 order. The comparison releases all extra weights before
+  a 128-token endurance trial on the original model and the spike probe.
+  The first 32 choices of the endurance trial are checked against A1.
 - **Completo** measures three independent 32-token runs and a separate
   run of up to 128 tokens. It compares the long run's first 32 generated
   IDs with the third short run, records speed over its first and last 32
@@ -35,14 +41,40 @@ whole report with **Copia risultati**. Every mode starts with a warm-up.
   The long run, weight conversion and separate kernel tests stay outside
   the three-trial medians. Severe thermal status, loss of foreground or
   memory warnings can interrupt the long run.
-- **Breve** skips the 128-token run and full INT8 conversion. Both modes
-  use a 512-slot cache. **Cache 0.4** runs the short protocol with 1,536
-  slots and no extra read-ahead. For comparisons, hold profile, placement,
-  temperature, background workload and backend as constant as possible.
+- **Breve** skips the 128-token run and full INT8 conversion. These three
+  modes use a 512-slot cache. **Cache 0.4** runs the short protocol with
+  1,536 slots and no extra read-ahead.
+
+### Mixed INT8 comparison
+
+A uses the original weights. B temporarily replaces the full Q6_K output
+projection with the tiled INT8 kernel described below. It also converts
+four Q6_K down projections (layers 32–35, each 9,728 inputs by 2,560
+outputs) into GGML Q8_0 for the single-token graph. Both paths use the
+same thread pool and original batched prompt graph. The worker restores
+the original graph after every pass, including cancellation. These
+conversions never write to the model file or change chat inference.
+
+Both paths warm up before timing. A1 generates the reference IDs. Later
+passes record their own greedy choices, then feed the A1 ID into the next
+step, even on a mismatch. This keeps token inputs aligned while internal
+states can diverge. The report flags differing decisions, a changed A2
+baseline and conflicting speed rankings across the two pairs. A match
+on this short prompt cannot establish accuracy on other conversations.
+
+For each path, throughput is 62 inter-token intervals divided by their
+combined duration. Mean elapsed time includes the prompt and first token.
+The percentage compares B throughput with A. Packing time is separate.
+The test holds about 472 MiB of extra weights throughout all four passes,
+with a higher peak during packing. Memory pressure may affect both paths.
+Use fixed CPU threads. Starting requires thermal level 0 or 1 and at least
+1,792 MiB above the low-memory threshold. The test checks a 768 MiB margin
+before each pass and can stop on high thermal status, loss of foreground,
+a memory warning or manual cancellation.
 
 ### Full output projection
 
-The optional CPU probe compares all 151,936 rows of the 2,560-column
+In **Completo**, the optional CPU probe compares all 151,936 rows of the 2,560-column
 output head on four inputs retained from the fixed benchmark at projections
 8, 16, 24 and 32. It runs after the 128-token trial. The original Q6_K
 path uses GGML matrix multiplication. A separate GGML operation runs
@@ -76,16 +108,21 @@ have very different memory bandwidth and dot-product performance.
   stays the same. A larger chat turn can reopen the engine and process its
   prompt again. Later turns can reuse the larger allocation. The conversation
   and generation limits stay the same.
-- Use process counters at tokens 1, 8, 16, 24 and 32 for short trials.
-  Chat and the duration trial use a stride of 16 after token 1. Read the
-  mapped model's RSS at the boundaries and the first token. Allow one
-  extra in-run scan on a gap of at least 450 ms or at least 8,192 new
-  major faults in an interval. Sampling can miss transient changes.
-  The two fault counts are process-wide major/minor deltas. The output
-  time includes token selection during generation. Gap statistics and
-  interval rates omit internal sampling time. Trial elapsed time and
-  headline throughput retain sampling costs within their timing windows.
-- After a drop of at least 128 MiB, the app may issue a single group of
+- Use cheap process counters at each token. Report cumulative changes at
+  token 1 and every 8 tokens in short trials, every 16 in long trials.
+  The longest inter-token gap is split into the 36-layer body, output
+  projection with token selection, and remaining time. Report process-wide
+  major faults in each compute phase, CPU time and the number of gaps of
+  at least 450 ms. Fault counts alone cannot identify storage reads.
+  Gap statistics omit internal sampling time. Headline throughput and
+  trial elapsed time include controls inside their timing windows.
+- Read mapped RSS at trial boundaries. In chat and adaptive-cache runs,
+  at most two extra scans, spaced at least 32 tokens apart, can follow a
+  gap of at least 450 ms or at least 8,192 major faults in one body step.
+  The four A/B passes skip these internal scans and hints. Periodic PSS
+  polling is disabled during generation. Transient changes can be missed.
+- After an observed drop of at least 128 MiB or a slow step meeting both
+  gap and fault thresholds, the app may issue a single group of
   MADV_WILLNEED requests on the first four feed-forward up projections
   (up to 16 MiB each) per generation or measured trial. This requires
   foreground operation, no pause or warning since the start of the run,
@@ -96,7 +133,7 @@ have very different memory bandwidth and dot-product performance.
 
 ### CPU spike experiment
 
-After the measured trials, **Test impulsi** compares four single-thread
+After the measured trials, **Test impulsi** compares five single-thread
 kernels using the fixed benchmark prompt. The last trial saves four
 2,560-value inputs to the final projection at steps 8, 16, 24 and 32.
 Only the benchmark enables capture. The probe reads 128 consecutive rows
@@ -115,6 +152,10 @@ choices intact. This is a CPU simulation on one slice of the output layer.
    weight column contributes to a running current for the last k ticks.
    The integral equals the original integer dot product. This fixed
    encoding does not implement a trained spiking network.
+5. The compressed version skips ticks without new events. It multiplies
+   the current by the length of the constant interval before accumulating.
+   ARM64 uses widening multiply-adds. The shared INT8 packer vectorizes
+   division and rounds half ties away from zero like the scalar version.
 
 The probe checks all 10,240 partial sums per simulation against dense INT8. It
 measures the relative L2 distance of the resulting outputs from GGML,
@@ -124,10 +165,10 @@ are microseconds per input including activation packing. The report times
 weight conversion separately. These small, repeatedly used matrices can
 fit in CPU caches. Extrapolation to full-model speed or energy is unwarranted.
 
-In the same host test the four paths took 11.06, 17.58, 99.33 and 46.34 µs.
-Time coding used 63.7% fewer events than the bit method. Both simulations
-produced exactly the dense INT8 sums. Their relative L2 difference from the
-Q6_K sample was 0.944%. Chat continues to use the original model.
+On the host, all three simulations reproduced the dense INT8 partial
+sums. Synthetic checks cover signs, extreme values, sparse events and
+rounding boundaries on x86-64 and emulated ARM64. Phone timings depend
+on the device and workload.
 
 ### Prompt processing
 
@@ -174,7 +215,7 @@ Q6_K sample was 0.944%. Chat continues to use the original model.
   clock entries. CPU time is cumulative user and system time for all
   process threads and can exceed elapsed time. It does not measure energy.
 - Benchmark runs a separate five-input warm-up including one projection.
-  The three measured trials reset the sequence, with no prefix reuse.
+  Measured trials reset the sequence, with no prefix reuse.
   A fresh Auto controller carries its decisions across the measured trials.
   Each metric has its own median. Both setup and warm-up remain visible
   outside those medians. Normal chat never runs the synthetic warm-up.
@@ -300,7 +341,7 @@ bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf 
 ```
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.6 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.7 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -336,12 +377,13 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckMemory
 python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLab jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckMixed jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckDuration jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckEngine jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAdaptive jni/vocab.bin <think.gguf
@@ -364,7 +406,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.6 runtime stability must be measured on the device.
+0.7 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

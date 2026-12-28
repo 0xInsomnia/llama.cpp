@@ -8,7 +8,7 @@ int main() {
     std::uniform_int_distribution<int> rnd(-127,127);
     matrix w{};
     vector128 a{};
-    integers d{},e{},l{};
+    integers d{},e{},l{},c{};
     for (int test=0;test<300;test++) {
         for (auto & row:w.row)
             for (auto & x:row) x=test<4 ? 127 : rnd(rng);
@@ -18,6 +18,7 @@ int main() {
         dense(w,a,d);
         int count=spiking(w,a,e);
         int onsets=latency(w,a,l);
+        if (latency<true>(w,a,c)!=onsets || c!=d) return 7;
         if (onsets!=std::count_if(a.begin(),a.end(),[](int v){return v!=0;}) ||
             onsets>count || l!=d) return 5;
         if (e!=d || (test==1 && count!=0) || (test==3 && count!=2)) return 1;
@@ -28,5 +29,21 @@ int main() {
     a[0]=-128;
     try { spiking(w,a,d); return 4; } catch (const std::runtime_error &) {}
     try { latency(w,a,d); return 6; } catch (const std::runtime_error &) {}
-    std::puts("PASS: latency and signed spike accumulation, extrema, zeros, random tiles");
+    try { latency<true>(w,a,d); return 8; } catch (const std::runtime_error &) {}
+    for (int k=-127;k<=127;k++) {
+        a.fill(0); a[0]=int8_t(k); a[7]=int8_t(-k); a[95]=1;
+        dense(w,a,d);
+        latency<true>(w,a,c);
+        if (c!=d) return 9;
+    }
+    std::uniform_real_distribution<float> f(-50.f,50.f);
+    for (int k=0;k<256;k++) {
+        const float scale=(k+1)/128.f;
+        for (int i=0;i<tile;i++) x[i]=k%2 ? f(rng) : (i-64.5f)*scale;
+        pack_row(x,scale,a);
+        for (int i=0;i<tile;i++) if (a[i]!=quant(x[i],scale)) return 10;
+    }
+    x[37]=NAN;
+    try { pack_row(x,1,a); return 11; } catch (const std::runtime_error &) {}
+    std::puts("PASS: packing, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
 }

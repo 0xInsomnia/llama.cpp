@@ -41,18 +41,18 @@ public final class CheckLab {
                 expect(expected.equals(out));
                 double[] lab=engine.spikes(true);
                 if (slots==512) {
-                    expect(lab!=null && lab.length==15);
+                    expect(lab!=null && lab.length==16);
                     for (double t:lab) expect(Double.isFinite(t) && t>=0);
                     expect(lab[0]>0 && lab[1]>0 && lab[2]>0 && lab[3]>0 && lab[3]<100);
-                    expect(lab[6]>0 && lab[7]>0 && lab[7]<=100);
-                    expect(lab[8]>0 && lab[9]>0 && lab[10]>0 && lab[11]>0 && lab[11]<10);
-                    expect(lab[12]<=4 && lab[13]>370 && lab[13]<372 && lab[14]==5);
+                    expect(lab[8]>0 && lab[6]>0 && lab[7]>0 && lab[7]<=100);
+                    expect(lab[9]>0 && lab[10]>0 && lab[11]>0 && lab[12]>0 && lab[12]<10);
+                    expect(lab[13]<=4 && lab[14]>370 && lab[14]<372 && lab[15]==5);
                     expect(SpikeReport.format(lab).contains("INT8 identiche"));
                     expect(SpikeReport.format(lab).contains("Uscita completa"));
                     expect(engine.fastCounters()[5]==-1 && engine.fastCounters()[8]>0);
                     out.clear();
                     engine.trial(prompt,true,(id,step)->{ if (id>=0) out.add(id); return true; });
-                    expect(expected.equals(out) && engine.spikes(false).length==8);
+                    expect(expected.equals(out) && engine.spikes(false).length==9);
                     System.out.println(SpikeReport.format(lab));
                 } else expect(lab==null);
                 expect(engine.spikes()==null);
