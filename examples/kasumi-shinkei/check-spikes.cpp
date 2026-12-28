@@ -8,7 +8,7 @@ int main() {
     std::uniform_int_distribution<int> rnd(-127,127);
     matrix w{};
     vector128 a{};
-    integers d{},e{};
+    integers d{},e{},l{};
     for (int test=0;test<300;test++) {
         for (auto & row:w.row)
             for (auto & x:row) x=test<4 ? 127 : rnd(rng);
@@ -17,6 +17,9 @@ int main() {
         if (test==3) { a.fill(0); a[95]=-65; }
         dense(w,a,d);
         int count=spiking(w,a,e);
+        int onsets=latency(w,a,l);
+        if (onsets!=std::count_if(a.begin(),a.end(),[](int v){return v!=0;}) ||
+            onsets>count || l!=d) return 5;
         if (e!=d || (test==1 && count!=0) || (test==3 && count!=2)) return 1;
         if (test==0 && (e[0]!=-127*127*tile || count!=tile*bits)) return 2;
     }
@@ -24,5 +27,6 @@ int main() {
     if (encode(x,a)!=1 || spiking(w,a,d)!=0) return 3;
     a[0]=-128;
     try { spiking(w,a,d); return 4; } catch (const std::runtime_error &) {}
-    std::puts("PASS: signed spike accumulation, extrema, zeros, random tiles");
+    try { latency(w,a,d); return 6; } catch (const std::runtime_error &) {}
+    std::puts("PASS: latency and signed spike accumulation, extrema, zeros, random tiles");
 }

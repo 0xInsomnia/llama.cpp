@@ -11,9 +11,9 @@ final class Engine implements AutoCloseable {
     private static native void interrupt(long ptr);
     private static native String placement(long ptr);
     private static native String backend(long ptr);
-    private static native long[] counters(long ptr);
+    private static native long[] metrics(long ptr,boolean detailed);
     private static native int readAhead(long ptr);
-    private static native double[] experiment(long ptr);
+    private static native double[] experiment(long ptr,boolean full);
     private static native void destroy(long ptr);
     private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, Listener listener);
 
@@ -53,12 +53,18 @@ final class Engine implements AutoCloseable {
     String placement() { return placement(handle); }
     synchronized void stop() { if (handle!=0) interrupt(handle); }
     String backend() { return backend(handle); }
-    long[] counters() { return counters(handle); }
+    long[] counters() { return metrics(handle,true); }
+    long[] fastCounters() { return metrics(handle,false); }
     int hint() { return readAhead(handle); }
-    double[] spikes() { return experiment(handle); }
+    double[] spikes() { return spikes(false); }
+    double[] spikes(boolean full) { return experiment(handle,full); }
     int trial(int[] prompt,boolean capture,Listener listener) {
+        return trial(prompt,32,capture,listener);
+    }
+    int trial(int[] prompt,int limit,boolean capture,Listener listener) {
+        if (limit!=32 && limit!=128) throw new IllegalArgumentException();
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,32,false,capture,listener);
+        return decode(handle,prompt,limit,false,capture,listener);
     }
 
     // Warm both graphs and the output projection without retaining a

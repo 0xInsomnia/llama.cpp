@@ -20,7 +20,7 @@
 #include <functional>
 #ifdef SHINKEI_JNI
 #include <jni.h>
-#include "spike-lab.h"
+#include "projection-lab.h"
 #endif
 #include <iostream>
 #include <memory>
@@ -152,6 +152,7 @@ struct engine {
     ggml_tensor * features;
     int maximum, requested, active=0;
     int projections=0, gpu_steps=0;
+    int64_t projected_ns=0;
 #ifdef SHINKEI_JNI
     static_assert(width==lab::cols);
     bool collect=false;
@@ -382,6 +383,7 @@ struct engine {
             for (auto * state : states) { ggml_set_zero(state); }
         }
         projections=gpu_steps=batched=0;
+        projected_ns=0;
         const int skip = int(processed.size());
         const auto start = std::chrono::steady_clock::now();
         int next = prompt[skip], steps = 0, emitted = 0;
@@ -417,7 +419,10 @@ struct engine {
                 next = prompt[pos+1];
                 continue;
             }
+            const auto before=std::chrono::steady_clock::now();
             next=project();
+            projected_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-before).count();
             if (next == 151645 || next == 151643) { break; }
             ++emitted;
             if (!progress(next, pos+1)) { break; }
@@ -545,16 +550,29 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_readAhead(
 // Return aggregate timings and error only. No chat, feature vectors or raw
 // model outputs cross the JNI boundary for the experiment.
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_experiment(
-        JNIEnv * env,jclass,jlong ptr) {
+        JNIEnv * env,jclass,jlong ptr,jboolean full) {
     auto * d=reinterpret_cast<engine *>(ptr);
     if (!d || d->captured!=lab::samples) return nullptr;
     d->captured=0;
     try {
+        placement eligible(d->prefer_fast ? d->maximum : 0);
         auto r=lab::measure(d->logits->src[0],d->snapshots,d->interrupted);
+        jdouble values[15]={r.q6_us,r.int8_us,r.spike_us,r.inactive,r.relative_error,r.setup_ms,
+                            r.latency_us,r.fewer};
+        if (full) {
+            auto f=lab::measure_full(d->logits->src[0],d->snapshots,d->interrupted,d->active,d->pool.get());
+            values[8]=f.q6_ms;
+            values[9]=f.int8_ms;
+            values[10]=f.setup_ms;
+            values[11]=f.relative_error;
+            values[12]=f.matches;
+            values[13]=f.mib;
+            values[14]=f.threads;
+        }
         d->snapshots={};
-        jdouble values[]={r.q6_us,r.int8_us,r.spike_us,r.inactive,r.relative_error,r.setup_ms};
-        auto result=env->NewDoubleArray(6);
-        if (result) env->SetDoubleArrayRegion(result,0,6,values);
+        const int length=full ? 15 : 8;
+        auto result=env->NewDoubleArray(length);
+        if (result) env->SetDoubleArrayRegion(result,0,length,values);
         return result;
     } catch (const std::exception & e) {
         d->snapshots={};
@@ -563,14 +581,15 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_experime
     }
 }
 
-extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
-        JNIEnv * env, jclass, jlong ptr) {
+extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
+        JNIEnv * env, jclass, jlong ptr, jboolean detailed) {
     auto * d=reinterpret_cast<engine *>(ptr);
     struct rusage usage{};
-    jlong values[8]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,d ? d->batched : 0,-1};
+    jlong values[9]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
+                     d ? d->batched : 0,-1,d ? d->projected_ns : 0};
     // RSS for the model mapping only, in KiB. No access to other processes.
     // Avoid interpreting mincore residency on files owned by a document provider.
-    if (d) {
+    if (d && detailed) {
         if (FILE * f=std::fopen("/proc/self/smaps","r")) {
             char line[512];
             const auto address=reinterpret_cast<uintptr_t>(d->model.file.ptr);
@@ -594,7 +613,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
                   usage.ru_utime.tv_usec+usage.ru_stime.tv_usec;
     }
     // Process-wide. This counter may be restricted or unavailable on Android.
-    if (FILE * f=std::fopen("/proc/self/io","r")) {
+    if (FILE * f=detailed ? std::fopen("/proc/self/io","r") : nullptr) {
         char line[128];
         long long amount;
         while (std::fgets(line,sizeof(line),f)) {
@@ -602,8 +621,8 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_counters(
         }
         std::fclose(f);
     }
-    jlongArray result=env->NewLongArray(8);
-    if (result) { env->SetLongArrayRegion(result,0,8,values); }
+    jlongArray result=env->NewLongArray(9);
+    if (result) { env->SetLongArrayRegion(result,0,9,values); }
     return result;
 }
 
@@ -613,7 +632,7 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
     try {
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
         decoder->interrupted.store(false,std::memory_order_relaxed);
-        decoder->collect=collect && !reuse && limit==32;
+        decoder->collect=collect && !reuse && (limit==32 || limit==128);
         decoder->captured=0;
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);

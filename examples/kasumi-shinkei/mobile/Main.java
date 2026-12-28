@@ -38,7 +38,7 @@ public final class Main extends Activity {
     private final Engine engine=new Engine();
     private final Conversation chat=new Conversation();
     private Bpe bpe;
-    private volatile boolean stopped,foreground;
+    private volatile boolean stopped,foreground,inProbe;
     private volatile int pauses,memoryWarnings;
     private int interruptions() { return pauses+memoryWarnings; }
 
@@ -49,6 +49,7 @@ public final class Main extends Activity {
     @Override public void onPause() {
         foreground=false;
         pauses++;
+        if (inProbe) engine.stop();
         super.onPause();
     }
     private int headroom() {
@@ -135,7 +136,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("0.5   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.6   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
@@ -145,7 +146,7 @@ public final class Main extends Activity {
         meters=label("",13,GREEN);
         add(feed,meters,10);
         LinearLayout tests=box(LinearLayout.HORIZONTAL);
-        cores=button(Policy.label(threads)); bench=button("Benchmark  × 3");
+        cores=button(Policy.label(threads)); bench=button("Benchmark");
         cell(tests,cores,1); cell(tests,bench,1); add(feed,tests,10);
         LinearLayout advanced=box(LinearLayout.HORIZONTAL);
         placement=button("Core · Android");
@@ -189,14 +190,15 @@ public final class Main extends Activity {
                 .setMessage("La GPU calcola il livello di uscita e seleziona il token. Occorrono circa 305 MiB in più e la velocità può diminuire. Al primo token confronto il risultato con la CPU. La prova si disattiva riaprendo l’app.")
                 .setNegativeButton("Annulla",null).setPositiveButton("Attiva",(d,w)->setGpu(true)).show();
         });
-        bench.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Benchmark · "+Policy.label(threads))
-            .setMessage("Prima un breve riscaldamento automatico, poi tre prove da 32 token Think con lo stesso testo. "+
-                (threads==0 ? "Auto regola da 4 a 6 thread durante il test. " : "")+
-                (vulkan ? "Vulkan sperimentale sul livello di uscita. " : "")+
-                "Avvia usa la cache adattiva. Cache 0.4 mantiene 1.536 posizioni senza anticipo aggiuntivo. "+
-                "Alla fine confronto gli impulsi con la CPU su una parte del modello. La chat resta intatta.")
-            .setNegativeButton("Annulla",null).setNeutralButton("Cache 0.4",(d,w)->launch(null,false))
-            .setPositiveButton("Avvia",(d,w)->launch(null,true)).show());
+        bench.setOnClickListener(v->{
+            String[] options={"Completo · 3 × 32 e 128 token","Breve · 3 × 32 token","Cache 0.4 · 3 × 32 token"};
+            int[] choice={0};
+            new AlertDialog.Builder(this).setTitle("Benchmark · "+Policy.label(threads))
+                .setSingleChoiceItems(options,0,(dialog,index)->choice[0]=index)
+                .setNegativeButton("Annulla",null)
+                .setPositiveButton("Avvia",(dialog,w)->launch(null,choice[0]!=2,choice[0]==0)).show();
+        });
+        add(feed,label("Il test completo confronta Q6_K e INT8 su CPU con circa 385 MiB temporanei. Riscaldamento automatico e chat invariata.",12,MUTED),10);
         select.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .putExtra(Intent.EXTRA_LOCAL_ONLY,true).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),PICK));
@@ -204,7 +206,7 @@ public final class Main extends Activity {
             if (running) { stopped=true; engine.stop(); send.setEnabled(false); status.setText("Arresto…"); return; }
             String q=prompt.getText().toString().trim();
             if (q.isEmpty()) { prompt.setError("Scrivi una domanda."); return; }
-            launch(q,true);
+            launch(q,true,false);
         });
         ready();
         worker.execute(this::sample);
@@ -243,14 +245,14 @@ public final class Main extends Activity {
     }
     private void ready() {
         if (controls==0) controls=feed.getChildCount();
-        select.setText(model==null ? "Importa le 7 parti o un GGUF" : "Modello selezionato  ·  Cambia");
+        select.setText(model==null ? "Apri il modello GGUF" : "Modello selezionato  ·  Cambia");
         paint(select,model==null);
         boolean legacy=privateModel().isFile() && (model==null || "file".equals(model.getScheme()));
         export.setVisibility(legacy ? View.VISIBLE : View.GONE);
         storage.setText(legacy ? "Copia privata della 0.2. Esportala in Documenti per riutilizzarla anche dopo la disinstallazione." :
-                        model==null ? "Apri un GGUF già salvato oppure crea un file unico dalle sette parti." :
+                        model==null ? "Hai già Shinkei? Seleziona il file .gguf in Documenti. Viene usato direttamente, senza copiarlo." :
                         "Modello esterno · Conserva il GGUF sul telefono.");
-        status.setText(model==null ? "Per unire le parti servono altri 3,71 GB liberi." :
+        status.setText(model==null ? "Puoi anche selezionare le 7 parti insieme." :
                        "Pronta · Verifica al primo utilizzo");
         idle();
     }
@@ -441,7 +443,7 @@ public final class Main extends Activity {
             if (follow) bottom();
         });
     }
-    private void launch(String question,boolean adaptiveCache) {
+    private void launch(String question,boolean adaptiveCache,boolean extended) {
         if (running || model==null) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(prompt.getWindowToken(),0);
         busy();
@@ -457,7 +459,7 @@ public final class Main extends Activity {
         final boolean useGpu=vulkan, fastCores=preferFast;
         final boolean quick=fast;
         final boolean test=question==null;
-        String action=test ? "Benchmark  ·  3 × 32 token Think" : (quick ? "Fast" : "Think");
+        String action=test ? (extended ? "Completo · 3 × 32 + 128" : "Breve · 3 × 32") : (quick ? "Fast" : "Think");
         add(feed,label(action+"  ·  "+Policy.label(profile),13,LILAC),14);
         TextView output=label("",test ? 14 : 18,PAPER);
         output.setTextIsSelectable(true); add(feed,output,6);
@@ -487,7 +489,7 @@ public final class Main extends Activity {
                 engine.preferFast(fastCores);
                 String setup=(warm ? "Motore già aperto" : "Preparazione "+Timing.seconds(System.nanoTime()-start));
                 setup+=" · Cache "+engine.capacity();
-                if (test) benchmark(output,stats,setup,profile,adaptiveCache);
+                if (test) benchmark(output,stats,setup,profile,adaptiveCache,extended);
                 else generate(turn,quick,output,stats,setup,start,profile);
                 if (useGpu && engine.backend().startsWith("CPU")) {
                     runOnUiThread(()->{
@@ -555,17 +557,17 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei 0.5",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.6",report))).show());
         });
         progress(note);
     }
 
-    private void benchmark(TextView output,TextView stats,String setup,int threads,boolean adaptiveCache) {
+    private void benchmark(TextView output,TextView stats,String setup,int threads,boolean adaptiveCache,boolean extended) {
         // Fixed prompt, reset each trial, no chat mutation or text rendering.
         int[] ids=bpe.prompt("quanto fa 4+4",false);
         int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei 0.5 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.6 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -576,14 +578,18 @@ public final class Main extends Activity {
               .append("\n").append(warmup.finish()).append("\n").append(sample());
         update(output,report.toString());
         Timing[] times=new Timing[3];
+        int[] reference=new int[32];
         for (int i=1;i<=3 && !stopped;i++) {
             final int trial=i;
             RunStats run=new RunStats(engine,benchmarkPolicy,threads,()->Device.thermalLevel(this));
             run.monitor(this::headroom,this::interruptions,true,adaptiveCache);
             Timing timing=times[i-1]=new Timing();
-            engine.trial(ids,trial==3,(id,step)->{
+            engine.trial(ids,!extended && trial==3,(id,step)->{
                 if (stopped) return false;
-                if (id>=0) timing.token();
+                if (id>=0) {
+                    if (trial==3) reference[timing.count]=id;
+                    timing.token();
+                }
                 run.step(id,step);
                 progress("Prova "+trial+" / 3 · "+run.active()+" · "+(id<0 ? "lettura" : timing.count+" / 32 · "+timing.rate()));
                 return !stopped;
@@ -598,41 +604,82 @@ public final class Main extends Activity {
                 return;
             }
         }
-        if (!stopped) {
-            report.append("\n\n").append(Timing.medians(times[0],times[1],times[2]));
-            report.append("\nPause app ").append(pauses-startPauses)
-                  .append(" · Avvisi memoria ").append(memoryWarnings-startWarnings);
-            update(output,report.toString());
-            progress("Confronto Q6_K, INT8 e impulsi…");
-            try {
-                String comparison=SpikeReport.format(engine.spikes());
-                if (stopped) return;
-                report.append("\n\n").append(comparison);
-            } catch (RuntimeException e) {
-                if (stopped) return;
-                report.append("\n\nTest impulsi escluso · ").append(e.getMessage());
-            }
-            update(output,report.toString());
-            update(stats,"T indica il token. Velocità e fault si riferiscono all’intervallo precedente. I fault riguardano tutta l’app. Stato termico 0 normale, 1 lieve, 2 moderato. Il test impulsi è escluso dai tempi.");
-            String result=report.toString();
-            runOnUiThread(()->{
-                Button copy=button("Copia risultati");
-                copy.setOnClickListener(v->{
-                    getSystemService(ClipboardManager.class).setPrimaryClip(
-                        ClipData.newPlainText("Shinkei 0.5 · Benchmark",result));
-                    copy.setText("Risultati copiati");
-                });
-                add(feed,copy,6);
-                bottom();
+        if (stopped) return;
+        report.append("\n\n").append(Timing.medians(times[0],times[1],times[2]));
+        update(output,report.toString());
+        boolean interrupted=pauses!=startPauses || memoryWarnings!=startWarnings;
+        boolean longRun=extended && !interrupted && foreground && Device.thermalLevel(this)<3;
+        if (longRun) {
+            // The long trial precedes temporary weight packing and never enters
+            // the 32-token medians. Re-evaluate the same input from a clean state.
+            RunStats run=new RunStats(engine,benchmarkPolicy,threads,()->Device.thermalLevel(this));
+            run.monitor(this::headroom,this::interruptions,128,true);
+            Timing timing=new Timing();
+            int[] same={0};
+            engine.trial(ids,128,true,(id,step)->{
+                if (stopped) return false;
+                if (id>=0) {
+                    if (timing.count<32 && reference[timing.count]==id) same[0]++;
+                    timing.token();
+                }
+                run.step(id,step);
+                if (id>=0 && timing.count%8==0 &&
+                        (Device.thermalLevel(this)>=3 || !foreground || memoryWarnings!=startWarnings))
+                    return false;
+                progress("Durata · "+run.active()+" · "+(id<0 ? "lettura" : timing.count+" / 128 · "+timing.rate()));
+                return !stopped;
             });
-            progress("Benchmark completato · Chat invariata");
+            report.append("\n\nDurata · ").append(timing.summary()).append("\n").append(run.finish());
+            if (timing.count>=32) report.append("\nToken uguali alla prova 3 · ").append(same[0]).append("/32");
+            if (timing.count<128) report.append("\nProva parziale · interruzione o fine risposta");
+            report.append("\n").append(sample()).append("\n").append(Device.clocks());
+            longRun=timing.count==128;
+            update(output,report.toString());
+        } else if (extended) {
+            report.append("\n\nProva lunga sospesa · pausa, memoria o temperatura");
         }
+        if (!stopped && (!extended || longRun)) {
+            inProbe=true;
+            try {
+                int level=Device.thermalLevel(this);
+                int free=headroom();
+                boolean full=extended && SpikeReport.allowFull(level,free,
+                        pauses!=startPauses || memoryWarnings!=startWarnings,vulkan);
+                if (extended && !full) report.append("\n\nINT8 completo escluso · term. ").append(level)
+                    .append(" · margine ").append(free).append(" MiB · Vulkan ").append(vulkan ? "sì" : "no");
+                if (!foreground || stopped || level>=3 || memoryWarnings!=startWarnings)
+                    report.append("\n\nTest impulsi sospeso");
+                else {
+                    progress(full ? "Confronto su 151.936 righe…" : "Confronto impulsi…");
+                    report.append("\n\n").append(SpikeReport.format(engine.spikes(full)));
+                }
+            } catch (RuntimeException e) {
+                report.append("\nTest sperimentale interrotto · ").append(e.getMessage());
+            } finally { inProbe=false; }
+        }
+        report.append("\n\nPause app ").append(pauses-startPauses)
+              .append(" · Avvisi memoria ").append(memoryWarnings-startWarnings);
+        String result=report.toString();
+        update(output,result);
+        update(stats,"T indica il token. Fault maggiori/minori di tutta l’app. Uscita in ms per token. P95 indica il tempo entro cui si conclude il 95% degli intervalli. Le prove sperimentali sono escluse dalle mediane.");
+        runOnUiThread(()->{
+            Button copy=button("Copia risultati");
+            copy.setOnClickListener(v->{
+                getSystemService(ClipboardManager.class).setPrimaryClip(
+                    ClipData.newPlainText("Shinkei Lab 0.6 · Benchmark",result));
+                copy.setText("Risultati copiati");
+            });
+            add(feed,copy,6);
+            bottom();
+        });
+        if (!stopped) progress("Benchmark terminato · Chat invariata");
     }
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level>=TRIM_MEMORY_RUNNING_LOW) {
             if (level!=TRIM_MEMORY_UI_HIDDEN) memoryWarnings++;
+            if (inProbe) engine.stop();
             if (!running) worker.execute(engine::close);
         }
     }

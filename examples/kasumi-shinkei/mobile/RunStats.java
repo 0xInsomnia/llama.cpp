@@ -16,7 +16,11 @@ final class RunStats {
     private MemoryTrace memory;
 
     void monitor(IntSupplier headroom,IntSupplier events,boolean detailed,boolean adaptive) {
-        memory=new MemoryTrace(before,engine::counters,thermal,headroom,engine::hint,events,detailed,adaptive);
+        monitor(headroom,events,detailed ? 32 : 0,adaptive);
+    }
+
+    void monitor(IntSupplier headroom,IntSupplier events,int limit,boolean adaptive) {
+        memory=new MemoryTrace(before,engine::counters,engine::fastCounters,thermal,headroom,engine::hint,events,limit,adaptive);
     }
 
     RunStats(Engine engine,Policy policy,int mode,IntSupplier thermal) {
@@ -80,6 +84,8 @@ final class RunStats {
             " · Fault maggiori "+delta(before[0],end[0]);
         // Short answers contribute a sample only for the next turn.
         if (auto && intervals>=5) policy.choose(thermal.getAsInt(),intervals*1e9/Math.max(1L,last-anchor));
-        return report+(memory==null ? "" : memory.finish());
+        if (end[3]>0) report+=String.format(Locale.ITALY,
+                "\nUscita e scelta · %.1f ms/token · %.2f s totali",end[8]/1e6/end[3],end[8]/1e9);
+        return report+(memory==null ? "" : memory.finish(end[5]));
     }
 }
