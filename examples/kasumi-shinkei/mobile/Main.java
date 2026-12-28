@@ -212,7 +212,10 @@ public final class Main extends Activity {
                     "Completo · Originale + test impulsi",
                     "Breve · 3 × 32 token","Cache 0.4 · 3 × 32 token"};
             Mode[] modes={Mode.ORIGINAL,Mode.INT8,Mode.COMPLETE,Mode.SHORT,Mode.LEGACY};
-            int[] choice={threads==Policy.AUTO || vulkan ? 2 : 0};
+            String group="lab08-"+threads+"-"+preferFast+"-";
+            long a=prefs.getLong(group+"A-at",0), b=prefs.getLong(group+"B-at",0);
+            boolean nextB=a>b && TrialDigest.recent(a,System.currentTimeMillis());
+            int[] choice={threads==Policy.AUTO || vulkan ? 2 : nextB ? 1 : 0};
             new AlertDialog.Builder(this).setTitle("Benchmark · "+Policy.label(threads))
                 .setSingleChoiceItems(options,choice[0],(dialog,index)->choice[0]=index)
                 .setNegativeButton("Annulla",null)
@@ -656,6 +659,8 @@ public final class Main extends Activity {
         int[] reference=new int[32];
         boolean readyForLong=true;
         boolean repeatable=true;
+        String shortSummary="";
+        int initialThermal=Device.thermalLevel(this);
         int[][] samples=new int[3][32];
         {
             Timing[] times=new Timing[3];
@@ -696,7 +701,8 @@ public final class Main extends Activity {
             }
             if (stopped) return;
             if (readyForLong) {
-                report.append("\n\n").append(Timing.medians(times[0],times[1],times[2]));
+                shortSummary=Timing.medians(times[0],times[1],times[2]);
+                report.append("\n\n").append(shortSummary);
                 repeatable=java.util.Arrays.equals(samples[0],samples[1]) &&
                            java.util.Arrays.equals(samples[1],samples[2]);
                 if (isolated) report.append(repeatable ? "\nTre sequenze identiche" : "\nSequenze diverse");
@@ -727,27 +733,44 @@ public final class Main extends Activity {
                 progress("Durata · "+run.active()+" · "+(id<0 ? "lettura" : timing.count+" / 128 · "+timing.rate()));
                 return !stopped;
             });
-            report.append("\n\nDurata · ").append(timing.summary()).append("\n").append(run.finish());
+            String duration=timing.summary();
+            String details=run.finish();
+            report.append("\n\nDurata · ").append(duration).append("\n").append(details);
             if (timing.count>=32) report.append("\nToken uguali alla prova 3 · ").append(same[0]).append("/32");
             if (timing.count<128) report.append("\nProva parziale · interruzione o fine risposta");
             report.append("\n").append(sample()).append("\n").append(Device.clocks());
             longRun=timing.count==128;
-            if (isolated && longRun && !stopped && pauses==startPauses && memoryWarnings==startWarnings) {
+            if (isolated && longRun && !stopped && foreground && Device.thermalLevel(this)<3 &&
+                    pauses==startPauses && memoryWarnings==startWarnings) {
                 String key="lab08-"+threads+"-"+preferFast+"-";
                 String other=mode==Mode.INT8 ? "A" : "B";
                 String history=TrialDigest.prefixes(generated);
                 String fingerprint=TrialDigest.full(history);
-                String last=prefs.getString(key+other,null);
+                String mine=key+variant.charAt(0);
+                String peer=key+other;
+                long now=System.currentTimeMillis();
+                long then=prefs.getLong(peer+"-at",0);
+                String last=TrialDigest.recent(then,now) ? prefs.getString(peer,null) : null;
                 report.append("\nImpronta dei 128 token · ").append(fingerprint.substring(0,16));
                 if (!repeatable || same[0]!=32) {
                     report.append("\nRiferimento instabile · confronto escluso");
-                    prefs.edit().remove(key+variant.charAt(0)).apply();
+                    prefs.edit().remove(mine).remove(mine+"-at").remove(mine+"-summary").apply();
                 } else {
                     int prefix=TrialDigest.common(history,last);
                     if (prefix>=0) report.append("\nRispetto all’ultima prova ").append(other)
                         .append(prefix==128 ? " · 128 token identici" :
                             " · prima scelta diversa a T"+(prefix+1)+" · prefisso "+prefix+"/128");
-                    prefs.edit().putString(key+variant.charAt(0),history).apply();
+                    String saved=variant+" · term. "+initialThermal+" → "+Device.thermalLevel(this)+
+                        "\n"+shortSummary+"\nDurata · "+duration+"\n"+details;
+                    String previous=prefs.getString(peer+"-summary",null);
+                    if (prefix>=0 && previous!=null) {
+                        report.append("\n\nConfronto · prova precedente di ").append((now-then)/60000)
+                            .append(" min fa\n").append(previous);
+                        if (prefix<128) report.append("\nDopo la prima differenza gli ingressi possono cambiare.");
+                    } else report.append("\nA telefono fresco esegui ").append(other)
+                        .append(" con le stesse impostazioni entro 24 ore.");
+                    prefs.edit().putString(mine,history).putLong(mine+"-at",now)
+                        .putString(mine+"-summary",saved).apply();
                 }
             }
             update(output,report.toString());

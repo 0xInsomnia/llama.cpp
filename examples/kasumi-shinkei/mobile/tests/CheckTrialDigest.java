@@ -4,6 +4,9 @@ import java.security.MessageDigest;
 
 public final class CheckTrialDigest {
     public static void main(String[] args) throws Exception {
+        long now=1000000000L;
+        if (!TrialDigest.recent(now-86400000L,now) || TrialDigest.recent(now-86400001L,now) ||
+                TrialDigest.recent(now+1,now) || TrialDigest.recent(0,now)) throw new AssertionError();
         int[] sample=new int[128];
         ByteBuffer data=ByteBuffer.allocate(512);
         for (int i=0;i<128;i++) { sample[i]=151000+i; data.putInt(sample[i]); }

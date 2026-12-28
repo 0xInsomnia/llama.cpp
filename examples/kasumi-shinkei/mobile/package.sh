@@ -42,7 +42,13 @@ else:
 PY
 "$strip" --strip-unneeded "$1" -o "$work/lib/arm64-v8a/libshinkei.so"
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
-aapt2 link "$work/res.zip" -I "$jar" --manifest "$src/AndroidManifest.xml" -A "$work/assets" -o "$work/unsigned.apk"
+# The original Lab signing identity also supports an in-place 0.7 update.
+# Leave the separate developer build intact unless explicitly selected.
+variant=()
+if [[ ${SHINKEI_LAB_UPGRADE:-0} == 1 ]]; then
+    variant=(--rename-manifest-package it.kasumi.shinkei.lab)
+fi
+aapt2 link "${variant[@]}" "$work/res.zip" -I "$jar" --manifest "$src/AndroidManifest.xml" -A "$work/assets" -o "$work/unsigned.apk"
 (cd "$work" && zip -q unsigned.apk lib/arm64-v8a/libshinkei.so && cd dex && zip -q ../unsigned.apk classes.dex)
 zipalign -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
 apksigner sign --ks "${KEYSTORE:?Set KEYSTORE}" --ks-pass "file:${PASS_FILE:?Set PASS_FILE}" --out "$4" "$work/aligned.apk"

@@ -33,5 +33,9 @@ final class TrialDigest {
         return N;
     }
 
+    static boolean recent(long then,long now) {
+        return then>0 && then<=now && now-then<=86400000L;
+    }
+
     private TrialDigest() {}
 }

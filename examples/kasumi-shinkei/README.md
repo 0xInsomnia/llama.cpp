@@ -15,11 +15,16 @@ profile. The rest of llama.cpp is unchanged.
 
 ## Android 0.8 · Shinkei Lab
 
-Version code 9 uses the application ID `it.kasumi.shinkei.lab.next` and a
-new signing identity. It installs alongside Lab 0.7. Leave the old app and
-its data intact. Select **Apri il modello GGUF** and grant access to the
-existing verified document once. Both apps can use the same file. Each
-has its own preferences. Keep signing keys and passwords outside Git.
+Version code 9 supports two installation paths. Use
+`SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 or 0.7.
+Keep the old app installed and leave its verified GGUF in place. If
+document access was revoked, select the existing file again.
+
+With the flag unset the development build retains the separate
+`it.kasumi.shinkei.lab.next` ID. It can coexist with the original
+Lab and needs its own document access. Keep signing keys and passwords
+outside Git.
 
 ### Independent phone benchmarks
 
@@ -43,7 +48,11 @@ Each run generates its own greedy sequence. If all short sequences match
 the long prefix, the app stores SHA-256 digests of the 128 successive
 prefixes for this profile, thread count and requested core policy. It
 compares these digests with the last completed run of the other profile
-and reports the first differing choice and a short sequence fingerprint. Conversation content never enters this comparison.
+within 24 hours and reports the first differing choice and a short
+sequence fingerprint. The second report includes the other profile’s
+short medians and endurance statistics. The benchmark dialog preselects
+B after a recent A with the same settings. Only the built-in benchmark
+contributes to these local summaries. No chat text or chat IDs are stored.
 If choices diverge, later token inputs may differ. Matching this one prompt
 does not establish general model accuracy.
 
@@ -76,6 +85,12 @@ The derived matrices occupy about 90 MiB more than the five Q6_K originals
 when fully resident. The OS may keep file pages cached or evict them.
 
 ### Host observations for 0.8
+
+On the distributed mobile GGUF (digest beginning `f140b20d`), a five-thread
+x86-64 JNI run on the fixed prompt matched the first 68 token IDs across
+profiles A and B. The first different choice occurred at token 69.
+This observation is specific to the host, build and prompt. The phone
+must be tested independently. The default chat profile remains original.
 
 A new local conversion of all 11 pinned BF16 shards produced 815 tensors
 and 3,704,732,672 bytes with SHA-256
