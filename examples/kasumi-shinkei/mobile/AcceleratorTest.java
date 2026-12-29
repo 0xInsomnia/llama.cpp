@@ -20,7 +20,9 @@ final class AcceleratorTest {
     static final class Meter implements AutoCloseable {
         private Timer timer;
         private boolean closed;
-        private long longestGap;
+        private long longestGap,firstTime;
+        private long minCurrent=Long.MAX_VALUE,maxCurrent=Long.MIN_VALUE;
+        private int minVoltage=Integer.MAX_VALUE,maxVoltage=Integer.MIN_VALUE;
         private int invalid;
         Battery first,middle,last;
         long time;
@@ -31,10 +33,16 @@ final class AcceleratorTest {
             return b!=null && b.uA<0 && b.uA>=-20000000 && b.mV>0 && b.mV<=10000;
         }
         void add(long at,Battery b,boolean midpoint) {
-            if (points==0) first=b;
+            if (points==0) { first=b; firstTime=at; }
             if (midpoint) middle=b;
             if (b==null) unplugged=false;
             if (!valid(b)) { invalid++; usable=false; }
+            else {
+                minCurrent=Math.min(minCurrent,b.uA);
+                maxCurrent=Math.max(maxCurrent,b.uA);
+                minVoltage=Math.min(minVoltage,b.mV);
+                maxVoltage=Math.max(maxVoltage,b.mV);
+            }
             if (points>0) longestGap=Math.max(longestGap,at-time);
             if (points>0 && usable) {
                 long dt=at-time;
@@ -63,12 +71,21 @@ final class AcceleratorTest {
             closed=true;
             if (timer!=null) timer.cancel();
         }
+        String diagnostics() {
+            String text=fmt("%d letture · %d non valide · intervallo max %.2f s",points,invalid,longestGap/1e9);
+            if (maxCurrent>=minCurrent)
+                text+=fmt("\nValori grezzi Android · corrente %d…%d · tensione %d…%d mV",
+                          minCurrent,maxCurrent,minVoltage,maxVoltage);
+            return text;
+        }
         String report() {
             if (!unplugged) return "n.d. · stato di scarica non confermato";
-            String counter=LayerTest.energy(first,middle,last);
+            double seconds=(time-firstTime)/1e9;
+            String counter=LayerTest.energy(first,middle,last,seconds);
             if (!counter.equals("n.d.")) return counter;
-            if (!usable || points<5 || !(mJ>0)) return fmt(
-                "n.d. · %d letture, %d non valide · intervallo massimo %.2f s",points,invalid,longestGap/1e9);
+            if (!usable || points<5 || !(mJ>0)) return "n.d. · letture insufficienti o discontinue";
+            if (!LayerTest.plausible(mJ,seconds))
+                return "n.d. · potenza fuori intervallo · scala del sensore da verificare";
             return fmt("circa %.0f mJ/token · stima da corrente e tensione, %d letture",mJ/32,points);
         }
     }
@@ -161,9 +178,9 @@ final class AcceleratorTest {
             }
             check(stop);
             if (count[0]!=32) throw new IllegalStateException("Mancano campioni");
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.13.2 · Test enn · INT8 e impulsi\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.14 · Test impulsi · CPU / enn\n")
                 .append(fmt("CPU · 5 thread · A originale · LoRA spento · 32 token in %.2f s\n",(end-start)/1e9))
-                .append("Energia telefono · ").append(meter.report())
+                .append("Energia telefono · ").append(meter.report()).append("\n").append(meter.diagnostics())
                 .append("\nSolo generazione CPU con prompt e raccolta. Prove successive escluse.");
             checkpoint.accept(report.toString());
             progress.accept("Estrazione matrici e rilascio del modello");
@@ -172,26 +189,31 @@ final class AcceleratorTest {
             if (engine.ready(5)) throw new IllegalStateException("Modello ancora in uso");
             report.append("\nGGUF rilasciato prima delle prove. Tre matrici in memoria.");
             checkpoint.accept(report.toString());
-            StringBuilder summary=new StringBuilder("CPU · 5 thread · ms per proiezione\nLivello · Q6 / INT8 / gruppi riordinati");
+            StringBuilder summary=new StringBuilder("CPU · 5 thread · ms per proiezione\nLivello · Q6 / INT8 / tutti / attivi");
             report.append("\n\nCPU · matrici intere 2.560 × 9.728 · scale per blocco")
-                .append("\nOrdine da T8 e T16. Misure su T24 e T32 · 6 esecuzioni per metodo e numero di thread.")
-                .append("\nTempi in ms · Q6_K / INT8 denso / gruppi riordinati");
+                .append("\nOrdine da T8 e T16. Misure su T24 e T32 · 8 esecuzioni per metodo e numero di thread.")
+                .append("\nTempi in ms · Q6_K / INT8 denso / tutti / attivi")
+                .append("\n«Tutti» elabora ogni gruppo. «Attivi» usa gli stessi pesi e salta i gruppi di quattro zeri.")
+                .append("\nVariazione del tempo a 5 thread. Un valore negativo indica un risparmio.");
             for (int level:new int[]{3,18,36}) {
                 check(stop);
                 progress.accept("Matrice completa · livello "+level);
                 double[] r=engine.fullMatrix(level-1);
                 check(stop);
-                if (r==null || r.length!=11 || r[10]!=389120)
+                if (r==null || r.length!=15 || r[10]!=389120 || r[13]>8 || r[14]>8 || r[4]<=0 || r[12]<=0)
                     throw new IllegalStateException("Verifica FFN incompleta");
                 for (double v:r) if (!Double.isFinite(v) || v<0) throw new IllegalStateException("Misura FFN non valida");
-                summary.append(fmt("\n%02d · %.2f / %.2f / %.2f",level,r[3],r[4],r[5]));
+                summary.append(fmt("\n%02d · %.3f / %.3f / %.3f / %.3f",level,r[3],r[4],r[12],r[5]));
                 report.append(fmt("\n\nLivello %02d · gruppi saltati %.3f%% → %.3f%%",level,r[6],r[7]))
-                    .append(fmt("\n1 thread · %.3f / %.3f / %.3f",r[0],r[1],r[2]))
-                    .append(fmt("\n5 thread · %.3f / %.3f / %.3f",r[3],r[4],r[5]))
+                    .append(fmt("\n1 thread · %.3f / %.3f / %.3f / %.3f",r[0],r[1],r[11],r[2]))
+                    .append(fmt("\n5 thread · %.3f / %.3f / %.3f / %.3f",r[3],r[4],r[12],r[5]))
+                    .append(fmt("\nAttivi rispetto a tutti · %+.1f%% · più rapido in %.0f/8",100*(r[5]/r[12]-1),r[13]))
+                    .append(fmt("\nAttivi rispetto a INT8 denso · %+.1f%% · più rapido in %.0f/8",100*(r[5]/r[4]-1),r[14]))
                     .append(fmt("\nSomme INT8 uguali · %,d/389.120 · L2 da Q6_K %.3f%%",(int)r[10],r[8]))
                     .append(fmt("\nPreparazione CPU esclusa · %.1f ms",r[9]));
                 checkpoint.accept(report.toString());
             }
+            summary.append("\n«Tutti» e «Attivi» usano lo stesso ordine. Tempi più bassi sono migliori.");
             String status="Solo CPU · driver enn escluso";
             if (mode!=CPU) {
                 check(stop);
@@ -205,7 +227,7 @@ final class AcceleratorTest {
             }
             report.append("\n").append(status);
             checkpoint.accept(report.toString());
-            summary.insert(0,"Test isolato · 0.13.2\n"+status+"\n\n");
+            summary.insert(0,"Test isolato · 0.14\n"+status+"\n\n");
             summary.append("\n\nEnergia telefono · ").append(meter.report());
             return new LayerTest.Result(summary.toString(),report.toString());
         } finally { engine.close(); }

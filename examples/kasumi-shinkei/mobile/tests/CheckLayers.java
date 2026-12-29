@@ -8,11 +8,13 @@ public final class CheckLayers {
     public static void main(String[] args) throws Exception {
         Battery a=new Battery(3000000,750,4000), b=new Battery(2000000,500,4000);
         Battery c=new Battery(1000000,250,4000), d=new Battery(-1,500,4000);
-        expect(LayerTest.energy(a,b,c).startsWith("225 mJ"));
-        expect(LayerTest.energy(a,d,c).startsWith("circa 225 mJ"));
-        expect(LayerTest.energy(c,b,a).equals("n.d."));
-        expect(LayerTest.energy(a,a,c).equals("n.d."));
-        expect(LayerTest.energy(a,null,c).equals("n.d."));
+        expect(LayerTest.energy(a,b,c,8.0).startsWith("225 mJ"));
+        expect(LayerTest.energy(a,d,c,8.0).startsWith("circa 225 mJ"));
+        expect(LayerTest.energy(c,b,a,8.0).equals("n.d."));
+        expect(LayerTest.energy(a,a,c,8.0).equals("n.d."));
+        expect(LayerTest.energy(a,null,c,8.0).equals("n.d."));
+        expect(LayerTest.energy(a,b,c,800.0).equals("n.d."));
+        expect(LayerTest.energy(a,b,c,0.01).equals("n.d."));
         Bpe tokenizer=new Bpe(new FileInputStream(args[0]));
         try (Engine e=new Engine()) {
             try { e.measureLayer(0); throw new AssertionError(); }

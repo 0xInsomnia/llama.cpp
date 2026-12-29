@@ -22,15 +22,24 @@ final class LayerTest {
         }
     }
 
-    // Reject a coarse or missing counter. Two separate drops are required.
-    // 1 nWh = 0.0036 mJ, and 1 µAh times 1 mV = 1 nWh.
-    static String energy(Battery a,Battery b,Battery c) {
+    // Conservative lab sanity check for the whole phone during CPU load.
+    // These are reporting limits, not calibrated device specifications.
+    static boolean plausible(double milliJoules,double seconds) {
+        double watts=milliJoules/1000.0/seconds;
+        return seconds>0 && watts>=0.1 && watts<=30.0;
+    }
+    // Require two separate drops. 1 µAh times 1 mV = 1 nWh = 0.0036 mJ.
+    static String energy(Battery a,Battery b,Battery c,double seconds) {
         if (a==null || b==null || c==null) return "n.d.";
-        if (a.nWh>b.nWh && b.nWh>c.nWh && c.nWh>0)
-            return fmt("%.0f mJ/token (energia)",(a.nWh-c.nWh)*0.0036/TOKENS);
-        if (a.uAh>b.uAh && b.uAh>c.uAh && c.uAh>0 && a.mV>0 && b.mV>0 && c.mV>0) {
+        if (a.nWh>b.nWh && b.nWh>c.nWh && c.nWh>0) {
+            double total=(a.nWh-c.nWh)*0.0036;
+            if (plausible(total,seconds)) return fmt("%.0f mJ/token (energia)",total/TOKENS);
+        }
+        if (a.uAh>b.uAh && b.uAh>c.uAh && c.uAh>0 && a.mV>0 && b.mV>0 && c.mV>0 &&
+                a.mV<=10000 && b.mV<=10000 && c.mV<=10000) {
             double nWh=(a.uAh-b.uAh)*((double)a.mV+b.mV)/2+(b.uAh-c.uAh)*((double)b.mV+c.mV)/2;
-            return fmt("circa %.0f mJ/token (carica e tensione)",nWh*0.0036/TOKENS);
+            if (plausible(nWh*0.0036,seconds))
+                return fmt("circa %.0f mJ/token (carica e tensione)",nWh*0.0036/TOKENS);
         }
         return "n.d.";
     }
@@ -56,7 +65,7 @@ final class LayerTest {
         try {
             int[] prompt=bpe.prompt("quanto fa 4+4",false);
             int[][] ids=new int[2][TOKENS];
-            StringBuilder info=new StringBuilder("Shinkei Lab 0.13.2 · Impulsi · 36 livelli\nCPU · 5 thread · A originale · Cache 512 · LoRA spento");
+            StringBuilder info=new StringBuilder("Shinkei Lab 0.14 · Impulsi · 36 livelli\nCPU · 5 thread · A originale · Cache 512 · LoRA spento");
             for (int pass=0;pass<2;pass++) {
                 check(stop);
                 String label=pass==0 ? "Originale" : "Originale con raccolta";
@@ -83,7 +92,7 @@ final class LayerTest {
                 sample[2]=battery.get();
                 check(stop);
                 if (count[0]!=TOKENS) throw new IllegalStateException("Generazione incompleta");
-                info.append(fmt("\n%s · %.2f s · %s",label,seconds,energy(sample[0],sample[1],sample[2])));
+                info.append(fmt("\n%s · %.2f s · %s",label,seconds,energy(sample[0],sample[1],sample[2],seconds)));
             }
             if (!Arrays.equals(ids[0],ids[1])) {
                 int pos=0;

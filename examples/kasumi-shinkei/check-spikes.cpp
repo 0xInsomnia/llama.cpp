@@ -1,4 +1,5 @@
 #include "layer-probe.h"
+#include "event-stripes.h"
 #include <random>
 #include <cstdio>
 
@@ -71,5 +72,28 @@ int main() {
     }
     x[37]=NAN;
     try { pack_row(x,1,a); return 11; } catch (const std::runtime_error &) {}
-    std::puts("PASS: packing, active groups, integrated events, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
+    // Visit every active-quartet count, including empty and full,
+    // with permuted columns and independently randomized weights.
+    event_stripes packed;
+    std::array<uint8_t,tile> perm{};
+    for (int j=0;j<tile;j++) perm[j]=uint8_t(j);
+    for (int k=0;k<330;k++) {
+        std::shuffle(perm.begin(),perm.end(),rng);
+        for (auto & row:w.row) for (auto & x:row) x=rnd(rng);
+        packed.pack(w.row,perm);
+        vector128 reordered{};
+        for (int j=0;j<tile;j++) {
+            int v=j/4<k%33 ? (j%4 ? rnd(rng) : (j%8 ? -127 : 127)) : 0;
+            a[perm[j]]=reordered[j]=int8_t(v);
+        }
+        dense(w,a,d);
+        for (bool sparse:{false,true}) {
+            event_list plan;
+            plan.prepare(reordered,sparse);
+            if (plan.count!=(sparse ? k%33 : 32)) return 19;
+            packed.project(plan,c);
+            if (c!=d) return 20;
+        }
+    }
+    std::puts("PASS: 330 reordered blocks, packing, active groups, integrated events, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "layer-probe.h"
+#include "event-stripes.h"
 #include <memory>
 
 namespace shinkei::lab {
@@ -13,7 +14,10 @@ struct ffn_lab {
     const layer_probe::record & r;
     const std::atomic<bool> & stop;
     std::array<order,parts> perm{};
-    std::vector<matrix> mats;
+    std::vector<tile_data> plain;
+    std::vector<event_stripes> stripes;
+    std::vector<float> weight_scale;
+    std::array<event_list,parts> lists;
     std::array<vector128,parts> activations;
     std::array<float,parts> scales;
     std::atomic<int> next{0};
@@ -22,7 +26,7 @@ struct ffn_lab {
         if (stop.load(std::memory_order_relaxed)) throw std::runtime_error("Interrotto");
     }
     ffn_lab(const layer_probe::record & data,const std::atomic<bool> & flag)
-        : r(data),stop(flag),mats(size_t(parts)*rows) {
+        : r(data),stop(flag),plain(parts*rows),stripes(parts*rows),weight_scale(parts*rows) {
         static_assert(samples==4 && n%tile==0 && width%tile==0);
         const auto unpack=ggml_get_type_traits(r.weight->type)->to_float;
         if (!unpack) throw std::runtime_error("Q6_K non disponibile");
@@ -43,27 +47,26 @@ struct ffn_lab {
             for (int i=0;i<tile;i++)
                 unpack(src+(t*tile+i)*r.weight->nb[1],fp.data()+i*n,n);
             for (int b=0;b<parts;b++) {
-                auto & w=mats[t*parts+b];
+                const int k=t*parts+b;
                 float peak=0;
                 for (int i=0;i<tile;i++)
                     for (int j=0;j<tile;j++) peak=std::max(peak,std::abs(fp[i*n+b*tile+j]));
-                w.scale=scale_for(peak);
-                for (int i=0;i<tile;i++) {
-                    pack_row(fp.data()+i*n+b*tile,w.scale,w.row[i]);
-                    for (int j=0;j<tile;j++)
-                        w.groups[j/4][4*i+j%4]=w.row[i][perm[b][j]];
-                }
+                weight_scale[k]=scale_for(peak);
+                for (int i=0;i<tile;i++)
+                    pack_row(fp.data()+i*n+b*tile,weight_scale[k],plain[k][i]);
+                stripes[k].pack(plain[k],perm[b]);
             }
         }
     }
 
-    void prepare(int s,bool use_groups) {
-        grouped=use_groups;
+    void prepare(int s,int path) {
+        grouped=path>=2;
         for (int b=0;b<parts;b++) {
             scales[b]=encode(r.xs[s].data()+b*tile,activations[b]);
             if (grouped) {
                 const auto a=activations[b];
                 for (int j=0;j<tile;j++) activations[b][j]=a[perm[b][j]];
+                lists[b].prepare(activations[b],path==3);
             }
         }
         next.store(0);
@@ -77,10 +80,10 @@ struct ffn_lab {
             std::fill_n(out,tile,0.f);
             for (int b=0;b<parts;b++) {
                 integers sums;
-                const auto & w=job.mats[t*parts+b];
-                if (job.grouped) active_groups(w,job.activations[b],sums);
-                else dense(w,job.activations[b],sums);
-                float scale=job.scales[b]*w.scale;
+                const int k=t*parts+b;
+                if (job.grouped) job.stripes[k].project(job.lists[b],sums);
+                else dot_rows(job.plain[k],job.activations[b],sums);
+                float scale=job.scales[b]*job.weight_scale[k];
                 for (int i=0;i<tile;i++) out[i]+=float(sums[i])*scale;
             }
         }
@@ -91,11 +94,11 @@ struct ffn_lab {
         return count;
     }
 
-    static std::array<double,11> measure(const layer_probe::record & data,const std::atomic<bool> & flag,
+    static std::array<double,15> measure(const layer_probe::record & data,const std::atomic<bool> & flag,
                                           ggml_threadpool_t pool) {
         auto start=timer::now();
         ffn_lab job(data,flag);
-        std::array<double,11> result{};
+        std::array<double,15> result{};
         result[9]=std::chrono::duration<double,std::milli>(timer::now()-start).count();
         std::unique_ptr<ggml_context,decltype(&ggml_free)> ctx(ggml_init({2u<<20,nullptr,false}),ggml_free);
         if (!ctx || !pool) throw std::runtime_error("Memoria insufficiente");
@@ -110,18 +113,23 @@ struct ffn_lab {
         // Verify each integer before dequantization, including short/silent groups.
         for (int s:{2,3}) {
             job.guard();
-            job.prepare(s,false);
+            job.prepare(s,1);
             const auto dense_x=job.activations;
-            job.prepare(s,true);
+            job.prepare(s,3);
             for (int b=0;b<parts;b++) {
                 result[6]+=silent(dense_x[b]);
                 result[7]+=silent(job.activations[b]);
+                event_list all;
+                all.prepare(job.activations[b],false);
+                if (job.lists[b].count+silent(job.activations[b])!=all.count)
+                    throw std::runtime_error("Conteggio gruppi non valido");
                 for (int t=0;t<rows;t++) {
-                    integers a,both;
-                    const auto & w=job.mats[t*parts+b];
-                    dense(w,dense_x[b],a);
-                    active_groups(w,job.activations[b],both);
-                    if (a!=both) throw std::runtime_error("Permutazione INT8 non valida");
+                    integers a,complete,sparse;
+                    const int k=t*parts+b;
+                    dot_rows(job.plain[k],dense_x[b],a);
+                    job.stripes[k].project(all,complete);
+                    job.stripes[k].project(job.lists[b],sparse);
+                    if (a!=complete || a!=sparse) throw std::runtime_error("Proiezioni INT8 diverse");
                     result[10]+=tile;
                 }
             }
@@ -133,15 +141,16 @@ struct ffn_lab {
             auto p8=ggml_graph_plan(g8,threads,pool);
             std::vector<uint8_t> work(std::max(p6.work_size,p8.work_size));
             p6.work_data=p8.work_data=work.data();
-            std::array<std::array<double,6>,3> times{};
-            for (int round=0;round<4;round++) for (int s:{2,3}) {
-                vector y[3];
-                for (int k=0;k<3;k++) {
+            std::array<std::array<double,8>,4> times{};
+            for (int round=0;round<5;round++) for (int s:{2,3}) {
+                vector y[4];
+                for (int k=0;k<4;k++) {
                     job.guard();
-                    const int path=(k+round+s)%3;
+                    // Balance position and direction separately for both inputs.
+                    const int path=(round+(s==2 ? k : 3-k))%4;
                     start=timer::now();
                     if (path==0) std::memcpy(x->data,data.xs[s].data(),n*sizeof(float));
-                    else job.prepare(s,path==2);
+                    else job.prepare(s,path);
                     if (ggml_graph_compute(path==0 ? g6 : g8,path==0 ? &p6 : &p8)!=GGML_STATUS_SUCCESS)
                         throw std::runtime_error("Errore di proiezione FFN");
                     auto dt=std::chrono::duration<double,std::milli>(timer::now()-start).count();
@@ -149,18 +158,26 @@ struct ffn_lab {
                     if (round) times[path][2*(round-1)+s-2]=dt;
                     std::memcpy(y[path].data(),(path==0 ? ref : alt)->data,width*sizeof(float));
                 }
-                if (y[1]!=y[2]) throw std::runtime_error("Uscite INT8 diverse");
+                if (y[1]!=y[2] || y[1]!=y[3]) throw std::runtime_error("Uscite INT8 diverse");
                 if (!round && threads==5) for (int i=0;i<width;i++) {
                     double diff=double(y[0][i])-y[1][i];
                     error+=diff*diff;
                     norm+=double(y[0][i])*y[0][i];
                 }
             }
-            int offset=threads==1 ? 0 : 3;
-            for (auto & a:times) {
-                std::sort(a.begin(),a.end());
-                result[offset++]=(a[2]+a[3])/2;
+            // Slots 0..10 keep the old layout. 11 and 12 are the
+            // matched all-group control. 13 and 14 count paired wins.
+            if (threads==5) for (int j=0;j<8;j++) {
+                result[13]+=times[3][j]<times[2][j];
+                result[14]+=times[3][j]<times[1][j];
             }
+            for (auto & a:times) std::sort(a.begin(),a.end());
+            auto med=[&](int path) {return (times[path][3]+times[path][4])*.5;};
+            int offset=threads==1 ? 0 : 3;
+            result[offset]=med(0);
+            result[offset+1]=med(1);
+            result[offset+2]=med(3);
+            result[threads==1 ? 11 : 12]=med(2);
         }
         if (!(norm>0) || !std::isfinite(error+norm)) throw std::runtime_error("Misura FFN non valida");
         result[8]=100*std::sqrt(error/norm);

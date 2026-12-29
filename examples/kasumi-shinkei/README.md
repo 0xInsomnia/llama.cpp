@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.13.2 · Shinkei Lab
+## Android 0.14 · Shinkei Lab
 
-Version code 16 supports two installation paths. Use
+Version code 17 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.13.1.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.13.2.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -26,13 +26,13 @@ With the flag unset the development build retains the separate
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
 
-### Test enn · INT8 e impulsi
+### Test impulsi · CPU / enn
 
-Tap **Test enn · INT8 e impulsi**, choose a mode and tap **Avvia**.
+Tap **Test impulsi · CPU / enn**, choose a mode and tap **Avvia**.
 All three modes run the full CPU projections first.
 
-- **Breve** (default) checks only the small graph on the accelerator.
-- **Solo CPU** skips NNAPI entirely, including device enumeration.
+- **Breve** checks only the small graph on the accelerator.
+- **Solo CPU · gruppi attivi** (default) skips NNAPI entirely, including device enumeration.
 - **Graduale** tests fully connected (FC) graphs in five steps. Use
   this after a successful short test. It replaces the former full-size
   accelerator option. CPU projections remain full size in each mode.
@@ -121,22 +121,45 @@ bytes. This does not measure a complete chat or its energy efficiency.
 
 #### Full CPU experiment
 
-The same run tests full matrices at layers 3, 18 and 36, even without the
-driver. It times Q6_K, block-scaled INT8 and signed groups with silent
-quartets skipped. Within each 128-column block a fixed permutation groups
-channels by the pair of zero indicators at T8 and T16. Reordering the weights
-and inputs together preserves every integer sum. Validation compares all
-389,120 block sums per layer and final INT8 projections at T24 and T32.
-Timings include online activation packing and permutation. Each one- and
-five-thread median covers six projections after warm-up, with rotating order.
-This experiment uses different scales and samples from the driver test.
+Run **Solo CPU · gruppi attivi** to test full down projections at
+layers 3, 18 and 36. This test never calls the accelerator. It compares
+four computations on the same captured activations.
 
-The battery estimate covers the entire phone only during the original CPU
-generation including prompt reading. When energy and charge counters lack
-resolution, the new test can integrate current and voltage by trapezoids.
-A timer samples every 600 ms, independently of token callbacks. The current
-estimate needs at least five valid discharging readings without gaps over
-three seconds. Unsupported or discontinuous data produce **n.d.**.
+| Label | Computation |
+| --- | --- |
+| Q6_K | Original GGML projection |
+| INT8 denso | INT8 in row order, scaled per 128 × 128 block |
+| Tutti | Reordered INT8, every quartet in the list |
+| Attivi | Same reordered INT8 kernel, skipping only exact zero quartets |
+
+Within each 128-column block the inputs are grouped by their pair of zero
+indicators at T8 and T16. The same order is applied to weights and inputs.
+Each quartet occupies 128 consecutive bytes for 32 output rows. A single
+list built for each input block serves all 20 output tiles. The lab stores
+two weight layouts. Their INT8 payload is 47.5 MiB for one layer.
+
+T24 and T32 are held out. The test verifies all 389,120 block sums per
+layer against dense INT8 for both reordered paths, plus equality of final
+INT8 outputs. L2 against the Q6_K reference measures quantization error
+on those projections. These figures do not measure chat quality.
+Each one- and five-thread median covers eight projections after warm-up.
+Methods rotate in opposite directions across the two inputs so each
+method occupies each position twice. Timings include input quantization,
+permutation, list creation and projection. Weight preparation is separate.
+At five threads the report compares median times and counts paired wins.
+The comparison with **Tutti** isolates skipping. Compare with **INT8
+denso** to decide whether the entire reordered path helps.
+
+Battery estimates cover the whole phone during the 32-token original CPU
+run including prompt reading. All subsequent projection trials are excluded.
+The lab checks for two consecutive drops in the energy or charge counter.
+If unavailable, it may integrate current and voltage with a 600 ms timer
+independent of token callbacks. This needs at least five valid discharging
+samples with gaps of at most three seconds. The lab suppresses estimates
+outside 0.1–30 W average power under CPU load. These reporting limits are
+a heuristic, not device calibration. It preserves raw current and voltage
+ranges in the detailed report and never guesses a conversion factor.
+Neither a valid estimate nor changes in it establish savings from skipping.
 
 ### Impulsi · 36 livelli
 
@@ -208,7 +231,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.13.2 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.14 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -253,7 +276,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.13.2. It adds a short
+**Stile · Libera** is the initial chat setting in 0.14. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -649,11 +672,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.13.2. The packager checks the layer,
+Build a fresh native library for 0.14. The packager checks the layer,
 full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.13.2 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.14 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -747,7 +770,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.13.2 runtime stability must be measured on the device.
+0.14 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

@@ -704,7 +704,7 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_stopReplay(JNIEn
     if (ptr) reinterpret_cast<replay_data *>(ptr)->interrupted.store(true);
 }
 
-extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_fullFFN(
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_stripedFFN(
         JNIEnv * env,jclass,jlong ptr,jint index) {
     try {
         if (!ptr) throw std::runtime_error("Campioni non disponibili");

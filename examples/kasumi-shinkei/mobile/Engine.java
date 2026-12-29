@@ -15,13 +15,13 @@ final class Engine implements AutoCloseable {
     private static native long create(int fd, int threads, boolean vulkan, int capacity, boolean inspect);
     private static native double[] layerProbe(long ptr,int layer);
     static native String devices();
-    private static native double[] fullFFN(long ptr,int layer);
+    private static native double[] stripedFFN(long ptr,int layer);
     private static native String ennBounded(long ptr,int variant,int rows,int cols,int batch);
     private static native long saveReplay(long ptr);
     private static native void closeReplay(long ptr);
     private static native void stopReplay(long ptr);
     private long replay;
-    double[] fullMatrix(int layer) { return fullFFN(replay,layer); }
+    double[] fullMatrix(int layer) { return stripedFFN(replay,layer); }
     String accelerator(int variant,int rows,int cols,int batch) {
         return ennBounded(replay,variant,rows,cols,batch);
     }

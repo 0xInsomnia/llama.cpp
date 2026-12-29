@@ -13,6 +13,16 @@ public final class CheckAccelerator {
             }
             expect(m.report().startsWith(k==0 ? "circa 500 mJ/token" : "n.d."));
         }
+        // Recreate a suspicious ~5 mJ/token over 19.55 seconds. Do
+        // not infer a 1000x multiplier from a small reported current.
+        for (long raw:new long[]{-2050,-2050000,-20000000}) {
+            AcceleratorTest.Meter m=new AcceleratorTest.Meter();
+            for (int i=0;i<35;i++)
+                m.add(575000000L*i,new Battery(-1,-1,4000,raw),i==17);
+            expect(m.diagnostics().contains(Long.toString(raw)));
+            if (raw==-2050000) expect(m.report().startsWith("circa 5010 mJ/token"));
+            else expect(m.report().startsWith("n.d. · potenza fuori intervallo"));
+        }
         if (args.length>1 && args[1].equals("both")) {
             AcceleratorTest.Meter live=new AcceleratorTest.Meter();
             java.util.concurrent.CountDownLatch ticks=new java.util.concurrent.CountDownLatch(6);
@@ -97,6 +107,8 @@ public final class CheckAccelerator {
             } else if (mode==AcceleratorTest.CPU) {
                 expect(!r.full.contains("NNAPI") && r.full.contains("driver enn escluso"));
             } else expect(r.full.contains("N/D"));
+            expect(r.full.split("Attivi rispetto a tutti",-1).length==4);
+            expect(r.full.split("Attivi rispetto a INT8 denso",-1).length==4);
             expect(r.full.contains("Livello 36") && !e.ready(5));
             expect(r.full.split("389.120/389.120",-1).length==4);
             System.out.println("PASS: stop, energy, full FFN, grouped sums, isolation, "+
