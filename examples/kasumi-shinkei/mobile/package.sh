@@ -57,16 +57,12 @@ if hashlib.sha256(raw).hexdigest() != "b12a8fef70b1da4e8b507d4bca37b4144215546c3
 PYLORA
 fi
 native="$work/lib/arm64-v8a/libshinkei.so"
-if [[ ${SHINKEI_REUSE_NATIVE_010:-0} == 1 ]]; then
-    # The 0.11 changes are Java-only. Pin the already stripped arm64 library.
-    cp "$1" "$native"
-    echo "1aa350b5b8a28a705586789ffc3d27803c7b4513fa2b003ad16bb0e83191ae6b  $native" | sha256sum -c -
-else
-    strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-    "$strip" --strip-unneeded "$1" -o "$native"
-fi
+# 0.12 requires a fresh native build including the FFN probe.
+strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+"$strip" --strip-unneeded "$1" -o "$native"
+"${strip%/*}/llvm-nm" -D --defined-only "$native" | grep ' Java_it_kasumi_shinkei_Engine_layerProbe$'
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
-# The original Lab signing identity supports an in-place 0.10 update.
+# The original Lab signing identity supports an in-place Lab update.
 # Leave the separate developer build intact unless explicitly selected.
 variant=()
 if [[ ${SHINKEI_LAB_UPGRADE:-0} == 1 ]]; then

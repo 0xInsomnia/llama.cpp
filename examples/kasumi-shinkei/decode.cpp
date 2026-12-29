@@ -22,6 +22,11 @@
 #include <jni.h>
 #include "mixed-lab.h"
 #include "output-lora.h"
+#include "layer-probe.h"
+#ifdef __ANDROID__
+#include <dlfcn.h>
+struct ANeuralNetworksDevice;
+#endif
 #endif
 #include <iostream>
 #include <memory>
@@ -179,6 +184,7 @@ struct engine {
     static_assert(width==lab::cols);
     static_assert(width==output_lora::inputs && vocab==output_lora::outputs);
     std::unique_ptr<output_lora> adapter;
+    std::unique_ptr<lab::layer_probe> probe;
     bool collect=false;
     int captured=0;
     lab::samples_t snapshots{};
@@ -201,10 +207,16 @@ struct engine {
     std::vector<uint8_t> work;
     std::vector<int> processed;
 
-    engine(int fd, int threads, int context, bool vulkan=false) : capacity(context), model(fd), maximum(threads), requested(threads) {
+    engine(int fd, int threads, int context, bool vulkan=false, bool inspect=false) : capacity(context), model(fd), maximum(threads), requested(threads) {
         if (context < 1 || context > 4096 || threads < 1 || threads > 32) {
             throw std::runtime_error("Invalid context or thread count");
         }
+#ifdef SHINKEI_JNI
+        if (inspect && vulkan) throw std::runtime_error("La misura FFN richiede la CPU");
+        if (inspect) probe=std::make_unique<lab::layer_probe>(layers);
+#else
+        (void)inspect;
+#endif
         ggml_cpu_init();
         auto * p = persistent.get();
         auto * ctx = scratch.get();
@@ -233,6 +245,9 @@ struct engine {
                 ggml_build_forward_expand(graph, block.updated);
                 x = block.output;
             }
+#ifdef SHINKEI_JNI
+            if (probe) probe->attach(i,x);
+#endif
             ggml_build_forward_expand(graph, x);
         }
         auto * final = ggml_mul(ctx, ggml_rms_norm(ctx, x, 1e-6f), model.get("model.norm.weight", width));
@@ -370,6 +385,7 @@ struct engine {
             return greedy(mixed->project(static_cast<const float *>(features->data)));
         // Explicit final benchmark trial only. Never sample ordinary chat.
         if (collect && projections%8==0 && captured<lab::samples) {
+            if (probe) probe->capture(captured);
             std::memcpy(snapshots[captured++].data(),features->data,width*sizeof(float));
         }
 #endif
@@ -540,9 +556,9 @@ static void fail(JNIEnv * env, const char * message) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
-        JNIEnv * env, jclass, jint fd, jint threads, jboolean vulkan, jint capacity) {
+        JNIEnv * env, jclass, jint fd, jint threads, jboolean vulkan, jint capacity, jboolean inspect) {
     try {
-        return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan));
+        return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan, inspect));
     } catch (const std::exception & e) {
         fail(env, e.what());
         return 0;
@@ -610,6 +626,56 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_readAhead(
     }
 #endif
     return accepted;
+}
+
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_layerProbe(
+        JNIEnv * env,jclass,jlong ptr,jint index) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (!d || !d->probe || d->captured!=lab::samples || d->backend!="CPU" ||
+        d->mixed || d->adapter || index<0 || index>=layers) {
+        fail(env,"Campioni FFN non disponibili");
+        return nullptr;
+    }
+    try {
+        const auto v=d->probe->measure(index,d->interrupted);
+        auto result=env->NewDoubleArray(v.size());
+        if (result) env->SetDoubleArrayRegion(result,0,v.size(),v.data());
+        return result;
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return nullptr;
+    }
+}
+
+// Optional public NNAPI inventory only. The driver category "accelerator"
+// does not certify that a given neural operation is supported on an NPU.
+extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_devices(JNIEnv * env,jclass) {
+    std::string text;
+#ifdef __ANDROID__
+    using device=ANeuralNetworksDevice;
+    void * lib=dlopen("libneuralnetworks.so",RTLD_NOW|RTLD_LOCAL);
+    if (lib) {
+        auto count=reinterpret_cast<int(*)(uint32_t *)>(dlsym(lib,"ANeuralNetworks_getDeviceCount"));
+        auto get=reinterpret_cast<int(*)(uint32_t,device **)>(dlsym(lib,"ANeuralNetworks_getDevice"));
+        auto name=reinterpret_cast<int(*)(const device *,const char **)>(dlsym(lib,"ANeuralNetworksDevice_getName"));
+        auto type=reinterpret_cast<int(*)(const device *,int32_t *)>(dlsym(lib,"ANeuralNetworksDevice_getType"));
+        uint32_t n=0;
+        if (count && get && name && type && count(&n)==0) {
+            for (uint32_t i=0;i<n && i<32;i++) {
+                device * dev=nullptr;
+                const char * label=nullptr;
+                int32_t k=0;
+                if (get(i,&dev) || !dev || name(dev,&label) || !label || type(dev,&k)) continue;
+                if (!text.empty()) text+=", ";
+                text+=k==4 ? "acceleratore " : k==3 ? "GPU " : k==2 ? "CPU " : k==1 ? "altro " : "? ";
+                for (int j=0;j<96 && label[j];j++)
+                    text+=label[j]>=32 && label[j]<=126 ? label[j] : '?';
+            }
+        }
+        dlclose(lib);
+    }
+#endif
+    return env->NewStringUTF(text.empty() ? "n.d." : text.c_str());
 }
 
 // Return aggregate timings and error only. No chat, feature vectors or raw

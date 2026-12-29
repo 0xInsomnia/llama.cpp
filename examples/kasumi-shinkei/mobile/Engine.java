@@ -6,7 +6,10 @@ final class Engine implements AutoCloseable {
     interface Listener {
         boolean onStep(int token, int position);
     }
-    private static native long create(int fd, int threads, boolean vulkan, int capacity);
+    private static native long create(int fd, int threads, boolean vulkan, int capacity, boolean inspect);
+    private static native double[] layerProbe(long ptr,int layer);
+    static native String devices();
+    double[] measureLayer(int layer) { return layerProbe(handle,layer); }
     private static native void tune(long ptr, int threads,boolean fast);
     private static native void interrupt(long ptr);
     private static native String placement(long ptr);
@@ -71,10 +74,11 @@ final class Engine implements AutoCloseable {
     void open(int fd, int count) { open(fd,count,false); }
 
     void open(int fd,int count,boolean vk) { open(fd,count,vk,1536); }
-    void open(int fd,int count,boolean vk,int slots) {
+    void open(int fd,int count,boolean vk,int slots) { open(fd,count,vk,slots,false); }
+    void open(int fd,int count,boolean vk,int slots,boolean inspect) {
         if (slots!=512 && slots!=1024 && slots!=1536) throw new IllegalArgumentException();
         close();
-        long next=create(fd,count,vk,slots);
+        long next=create(fd,count,vk,slots,inspect);
         capacity=slots;
         synchronized(this) { handle=next; }
         gpu=vk;

@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.11 · Shinkei Lab
+## Android 0.12 · Shinkei Lab
 
-Version code 12 supports two installation paths. Use
+Version code 13 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.10.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.11.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -25,6 +25,48 @@ With the flag unset the development build retains the separate
 `it.kasumi.shinkei.lab.next` ID. It can coexist with the original
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
+
+### Impulsi · 36 livelli
+
+Start with a cool, unplugged phone and keep the app in the foreground.
+Tap **Impulsi · 36 livelli** and **Avvia**. The test selects five CPU
+threads with system scheduling, 512 slots, original weights and no adapter.
+**Dettagli · 36 livelli** expands the report. **Copia risultati** always
+copies the full report. No chat text or generated text goes into the report.
+
+Two fresh engines run the same fixed Think prompt and a separate warm-up
+each. Only the second engine keeps the gated FFN activations live at each
+down projection until the single-token graph finishes. Collection copies
+9,728 values from each of the 36 layers at generated positions 8, 16, 24
+and 32. Analysis requires identical generated IDs for the two 32-token runs.
+The test closes the engine. The next chat turn can rebuild the previous
+in-memory conversation from its token IDs.
+
+A single CPU thread replays 128 rows (zero-based 1280 through 1407) out
+of each layer's 2,560 output rows. Each projection covers all 9,728 inputs.
+The reference uses the original Q6_K × Q8_K dot product. INT8 paths use
+symmetric absmax scaling, one scale per 128 × 128 weight tile converted
+from Q6_K and one scale per 128 activations. The signed seven-bit planes
+use additions. The grouped path folds event durations into signed byte
+dots and skips all-zero quartets. The two exact methods must match dense
+INT8 for every block sum (1,400,832 per method). They need not equal Q6_K.
+
+Three additional, lossy paths drop quartets if all four absolute **quantized**
+activations are at most 4, 8 or 16. The L2 errors pool squared differences
+over all sampled rows, tokens and layers and normalize by Q6_K output norm.
+The table reports the median per layer of five timed four-vector rounds
+divided by four. Order rotates and all paths get an untimed warm-up.
+Activation conversion and finding active groups are timed. Weight preparation
+is reported separately. The summary uses medians over 36 layers.
+This is a sampled software experiment. All replays happen after generation.
+The test measures neither response quality nor whole-model acceleration.
+
+The optional battery estimate uses two consecutive declines in Android's
+energy counter or charge counter with voltage. It covers the whole device
+during each original-weight generation including prompt evaluation.
+Charging, missing readings or insufficient resolution give **n.d.**
+The optional NNAPI list reports public driver labels only. The test
+does not dispatch to a neural accelerator.
 
 ### First-person dialogue and style comparison
 
@@ -40,7 +82,7 @@ regular context and restores the previous style, including custom instructions.
 **Nuova chat** clears both histories. Each mode has an independent LoRA
 switch and level. The new scene control starts off with the slider at 1.00.
 Switching back restores the regular LoRA settings. The current mode persists
-separately from the 0.10 preferences. On upgrade, the regular chat stays selected.
+separately from the 0.10 preferences. Upgrades from 0.11 preserve the selected mode.
 
 To compare styles, use Fast on CPU with the original weights and type a
 message without sending it. Open **LoRA IT 0.1**, set a slider value and
@@ -54,7 +96,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.11 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.12 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -99,7 +141,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.11. It adds a short
+**Stile · Libera** is the initial chat setting in 0.12. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -495,14 +537,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-The 0.11 APK reuses the already stripped arm64 library from 0.10.
-When the exact original native binary is available, set
-`SHINKEI_REUSE_NATIVE_010=1` and pass that file as the first argument
-to the packaging script. This checks its SHA-256 and skips the NDK strip
-step. Leave the variable unset when compiling the library from source.
+Build a fresh native library for 0.12. The packager checks for the new
+JNI probe symbol. The 0.10 and 0.11 libraries have a different interface.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.11 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.12 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -543,13 +582,14 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
 python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckScene jni/vocab.bin
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLayers jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLab jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAbility jni/vocab.bin free <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLocalWeights jni/vocab.bin "$(sha256sum think.gguf | cut -d' ' -f1)" <think.gguf
@@ -576,7 +616,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.11 runtime stability must be measured on the device.
+0.12 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

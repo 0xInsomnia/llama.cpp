@@ -32,6 +32,22 @@ final class Device {
         return "Batteria "+battery+" · Stato termico "+thermal+"\n"+mem;
     }
 
+    static LayerTest.Battery battery(Context context) {
+        try {
+            Intent i=context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (i==null || i.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1)!=0 ||
+                i.getIntExtra(BatteryManager.EXTRA_STATUS,-1)!=BatteryManager.BATTERY_STATUS_DISCHARGING) return null;
+            BatteryManager manager=context.getSystemService(BatteryManager.class);
+            if (manager==null) return null;
+            long energy=-1,charge=-1;
+            try { energy=manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER); }
+            catch (RuntimeException ignored) {}
+            try { charge=manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER); }
+            catch (RuntimeException ignored) {}
+            return new LayerTest.Battery(energy,charge,i.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1));
+        } catch (RuntimeException ignored) { return null; }
+    }
+
     // RAM above Android's low-memory threshold. Unknown inhibits hints.
     static int headroom(Context context) {
         try {

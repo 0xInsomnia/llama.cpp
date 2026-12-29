@@ -1,4 +1,4 @@
-#include "spike-lab.h"
+#include "layer-probe.h"
 #include <random>
 #include <cstdio>
 
@@ -15,7 +15,23 @@ int main() {
         w.transpose();
         for (auto & x:a) x=test<3 ? (test-1)*127 : rnd(rng);
         if (test==3) { a.fill(0); a[95]=-65; }
+        if (test>3 && test<128) for (auto & x:a) x=x/7;
         dense(w,a,d);
+        int groups=0;
+        for (int j=0;j<tile;j+=4) if (a[j] || a[j+1] || a[j+2] || a[j+3]) ++groups;
+        if (active_groups(w,a,c)!=groups || c!=d) return 16;
+        for (int threshold:{4,8,16}) {
+            auto masked=a;
+            int active=0;
+            for (int j=0;j<tile;j+=4) {
+                bool keep=false;
+                for (int k=0;k<4;k++) keep|=std::abs(int(a[j+k]))>threshold;
+                if (keep) ++active;
+                else std::fill_n(masked.begin()+j,4,0);
+            }
+            dense(w,masked,l);
+            if (active_groups(w,a,c,threshold)!=active || c!=l) return 18;
+        }
         int count=spiking(w,a,e);
         int onsets=latency(w,a,l);
         if (integrated(w,a,c)!=onsets || c!=d) return 12;
@@ -28,6 +44,7 @@ int main() {
     for (int i=0;i<tile;i++) {
         a.fill(0); a[i]=int8_t(i%2 ? -127 : 127);
         dense(w,a,d);
+        if (active_groups(w,a,c)!=1 || c!=d) return 17;
         if (integrated(w,a,c)!=1 || c!=d) return 15;
     }
     float x[tile]={};
@@ -54,5 +71,5 @@ int main() {
     }
     x[37]=NAN;
     try { pack_row(x,1,a); return 11; } catch (const std::runtime_error &) {}
-    std::puts("PASS: packing, integrated events, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
+    std::puts("PASS: packing, active groups, integrated events, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
 }

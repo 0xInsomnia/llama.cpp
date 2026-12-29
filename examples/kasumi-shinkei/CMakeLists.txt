@@ -52,7 +52,7 @@ if(ANDROID)
     if(ANDROID_ABI STREQUAL "arm64-v8a" AND GGML_CPU_ARM_ARCH STREQUAL "armv8.2-a+dotprod")
         target_compile_options(shinkei PRIVATE "-march=armv8.2-a+dotprod")
     endif()
-    target_link_libraries(shinkei PRIVATE shinkei-ggml)
+    target_link_libraries(shinkei PRIVATE shinkei-ggml ${CMAKE_DL_LIBS})
     target_link_options(shinkei PRIVATE "-Wl,-z,max-page-size=16384")
 endif()
 
