@@ -115,6 +115,12 @@ final class StripeTest {
             .append(delta("C / A",p[0].elapsed,p[2].elapsed,p[5].elapsed,p[3].elapsed))
             .append(fmt("\nScelte uguali B e C · %d/64",match))
             .append(fmt("\nScelte uguali B e A1 · %d/64",same(p[1].ids,p[0].ids)+same(p[4].ids,p[0].ids)));
+        int[] slow=new int[3];
+        for (int i=0;i<p.length;i++)
+            for (long gap:p[i].intervals) if (gap>=450000000L) slow[MODE[i]]++;
+        if (slow[0]+slow[1]+slow[2]>0)
+            text.append(fmt("\nIntervalli ≥450 ms · A %d · B %d · C %d",slow[0],slow[1],slow[2]))
+                .append("\nI tempi includono le pause. Per isolare il salto dei gruppi usa B/C · stessi ingressi.");
         if (!repeat) text.append("\nAttenzione · scelte non ripetibili");
         if (match!=64) text.append("\nAttenzione · differenze tra B e C");
         text.append("\nDue prove per modalità. La qualità delle risposte resta da misurare.");
@@ -146,7 +152,7 @@ final class StripeTest {
             progress.accept("Preparazione INT8 · livelli 3, 18 e 36");
             long[] info=engine.stripes(true);
             double setup=(System.nanoTime()-start)/1e9;
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.15 · Generazione A/B/C · CPU 5 thread\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · Generazione A/B/C · CPU 5 thread\n")
                 .append("A · Originale Q6_K sulle tre proiezioni FFN\nB · INT8 Tutti\nC · INT8 Attivi\n")
                 .append("Livelli 3, 18 e 36 · cache 512 · LoRA ed enn spenti\n")
                 .append("Stessi ingressi di A1. Prompt e T1 originali. Modifiche solo a T2–T32.\n")

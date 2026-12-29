@@ -23,6 +23,7 @@
 #include "mixed-lab.h"
 #include "output-lora.h"
 #include "stripe-decode.h"
+#include "paired-ffn.h"
 #include "enn-lab.h"
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -187,6 +188,7 @@ struct engine {
     std::unique_ptr<output_lora> adapter;
     std::unique_ptr<lab::layer_probe> probe;
     std::unique_ptr<lab::stripe_decode> stripes;
+    std::unique_ptr<lab::paired_inputs> pairs;
     bool collect=false;
     int captured=0;
     lab::samples_t snapshots{};
@@ -385,7 +387,8 @@ struct engine {
 #ifdef SHINKEI_JNI
         if (mixed && mixed->enabled)
             return greedy(mixed->project(static_cast<const float *>(features->data)));
-        // Explicit final benchmark trial only. Never sample ordinary chat.
+        // Explicit benchmark only. Never sample ordinary chat.
+        if (collect && pairs) pairs->append(*probe,projections);
         if (collect && projections%8==0 && captured<lab::samples) {
             if (probe) probe->capture(captured);
             std::memcpy(snapshots[captured++].data(),features->data,width*sizeof(float));
@@ -673,8 +676,9 @@ struct replay_data {
     std::array<saved,3> data;
     std::atomic<bool> interrupted{false};
     std::unique_ptr<ggml_threadpool,decltype(&ggml_threadpool_free)> pool{nullptr,ggml_threadpool_free};
-    static constexpr int selected[]={2,17,35};
-    explicit replay_data(const engine & e) {
+    static constexpr auto & selected=lab::paired_inputs::selected;
+    std::unique_ptr<lab::paired_inputs> pairs;
+    explicit replay_data(engine & e) {
         if (!meta) throw std::runtime_error("Memoria insufficiente");
         for (size_t i=0;i<data.size();i++) {
             if (e.interrupted.load()) throw std::runtime_error("Interrotto");
@@ -690,6 +694,14 @@ struct replay_data {
             dst.sample.weight=w;
             dst.sample.xs=src.xs;
         }
+        pairs=std::move(e.pairs);
+    }
+    void ensure_pool() {
+        if (pool) return;
+        auto params=ggml_threadpool_params_default(5);
+        params.poll=0;
+        pool.reset(ggml_threadpool_new(&params));
+        if (!pool) throw std::runtime_error("Thread CPU non disponibili");
     }
     const lab::layer_probe::record & get(int index) const {
         if (interrupted.load()) throw std::runtime_error("Interrotto");
@@ -724,12 +736,7 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_stripedF
         if (!ptr) throw std::runtime_error("Campioni non disponibili");
         auto & d=*reinterpret_cast<replay_data *>(ptr);
         const auto & record=d.get(index);
-        if (!d.pool) {
-            auto params=ggml_threadpool_params_default(5);
-            params.poll=0;
-            d.pool.reset(ggml_threadpool_new(&params));
-            if (!d.pool) throw std::runtime_error("Thread CPU non disponibili");
-        }
+        d.ensure_pool();
         const auto v=lab::ffn_lab::measure(record,d.interrupted,d.pool.get());
         auto result=env->NewDoubleArray(v.size());
         if (result) env->SetDoubleArrayRegion(result,0,v.size(),v.data());
@@ -739,6 +746,25 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_stripedF
         return nullptr;
     }
 }
+extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_pairedFFN(
+        JNIEnv * env,jclass,jlong ptr,jint index) {
+    try {
+        auto * d=reinterpret_cast<replay_data *>(ptr);
+        if (!d || !d->pairs) throw std::runtime_error("Servono 16 ingressi B/C");
+        const auto & record=d->get(index);
+        const auto & inputs=d->pairs->get(index);
+        d->ensure_pool();
+        auto values=lab::paired_ffn(record,inputs,d->interrupted,d->pool.get());
+        std::vector<jlong> copy(values.begin(),values.end());
+        auto result=env->NewLongArray(copy.size());
+        if (result) env->SetLongArrayRegion(result,0,copy.size(),copy.data());
+        return result;
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_ennBounded(
         JNIEnv * env,jclass,jlong ptr,jint variant,jint rows,jint cols,jint batch) {
     try {
@@ -982,8 +1008,13 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
         std::array<jint,32> replay{};
         const bool hybrid=profile==1;
-        const int striped=profile>=2 ? profile-1 : 0;
-        if (profile<0 || profile>3 || (striped && (!baseline || !decoder->stripes || strength!=0)) ||
+        const int striped=(profile==2 || profile==3) ? profile-1 : 0;
+        const bool pair_capture=profile==4;
+        if (pair_capture && (limit!=32 || !collect || baseline || reuse || strength!=0 ||
+            !decoder->probe || decoder->mixed || decoder->stripes || decoder->adapter ||
+            decoder->maximum!=5 || decoder->requested!=5 || decoder->capacity!=512 || decoder->backend!="CPU"))
+            throw std::runtime_error("Raccolta B/C non valida");
+        if (profile<0 || profile>4 || (striped && (!baseline || !decoder->stripes || strength!=0)) ||
             (decoder->stripes && (collect || hybrid || reuse || decoder->mixed || decoder->adapter)))
             throw std::runtime_error("Sessione FFN isolata");
         if (decoder->cached() && (hybrid || baseline || collect))
@@ -999,6 +1030,8 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         decoder->interrupted.store(false,std::memory_order_relaxed);
         decoder->collect=collect && !reuse && (limit==32 || limit==128 || (limit==16 && decoder->probe));
         decoder->captured=0;
+        decoder->pairs.reset();
+        if (pair_capture) decoder->pairs=std::make_unique<lab::paired_inputs>();
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);
         env->GetIntArrayRegion(ids, 0, count, tokens.data());

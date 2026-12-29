@@ -16,6 +16,11 @@ final class Engine implements AutoCloseable {
     private static native double[] layerProbe(long ptr,int layer);
     static native String devices();
     private static native double[] stripedFFN(long ptr,int layer);
+    private static native long[] pairedFFN(long ptr,int layer);
+    long[] pairLayer(int layer) { return pairedFFN(replay,layer); }
+    int capturePairs(int[] prompt,Listener listener) {
+        return decode(handle,prompt,32,false,true,4,null,listener,0);
+    }
     private static native String ennBounded(long ptr,int variant,int rows,int cols,int batch);
     private static native long saveReplay(long ptr);
     private static native void closeReplay(long ptr);

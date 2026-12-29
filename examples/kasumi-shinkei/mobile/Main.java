@@ -122,7 +122,7 @@ public final class Main extends Activity {
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
         if (!Engine.available) {
-            TextView problem=label("Shinkei Lab 0.15\nLibreria ARM64 non caricata. Il GGUF resta invariato.",17,PAPER);
+            TextView problem=label("Shinkei Lab 0.16\nLibreria ARM64 non caricata. Il GGUF resta invariato.",17,PAPER);
             problem.setPadding(dp(20),dp(64),dp(20),dp(20));
             problem.setBackgroundColor(DARK);
             setContentView(problem);
@@ -162,7 +162,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.15   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.16   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
@@ -177,14 +177,17 @@ public final class Main extends Activity {
         enn=button("Test impulsi · CPU / enn");
         add(feed,enn,8);
         enn.setOnClickListener(v->{
-            String[] options={"Breve · CPU + enn su matrice piccola","Solo CPU · gruppi attivi",
-                    "Graduale · FC fino a 512 × 4.096",
-                    "Generazione A/B/C · CPU · 6 × 32 token"};
-            int[] choice={ProbeService.STRIPES};
-            new AlertDialog.Builder(this).setTitle("Test isolato · 0.15")
+            String[] options={"B/C · stessi ingressi · 1 × 32 token",
+                    "Generazione A/B/C · CPU · 6 × 32 token",
+                    "Solo CPU · gruppi attivi","Breve · CPU + enn su matrice piccola",
+                    "Graduale · FC fino a 512 × 4.096"};
+            int[] profiles={ProbeService.PAIRED,ProbeService.STRIPES,AcceleratorTest.CPU,
+                    AcceleratorTest.SHORT,AcceleratorTest.GRADUAL};
+            int[] choice={0};
+            new AlertDialog.Builder(this).setTitle("Test isolato · 0.16")
                 .setSingleChoiceItems(options,choice[0],(dialog,index)->choice[0]=index)
                 .setNegativeButton("Annulla",null)
-                .setPositiveButton("Avvia",(dialog,which)->launchLayers(choice[0])).show();
+                .setPositiveButton("Avvia",(dialog,which)->launchLayers(profiles[choice[0]])).show();
         });
         Button diagnosis=button("Diagnosi chiusure");
         add(feed,diagnosis,6);
@@ -337,7 +340,7 @@ public final class Main extends Activity {
             TextView output=label("",14,PAPER),note=label("",13,MUTED);
             output.setTextIsSelectable(true);
             add(feed,output,14); add(feed,note,6);
-            showReport(output,note,"Shinkei Lab 0.15 · Prova precedente interrotta\n"+previous,
+            showReport(output,note,"Shinkei Lab 0.16 · Prova precedente interrotta\n"+previous,
                     "Risultati recuperati. Nessun riavvio automatico.");
             prefs.edit().remove(ProbeClient.PENDING).apply();
         }
@@ -729,6 +732,7 @@ public final class Main extends Activity {
         busy();
         final int events=interruptions();
         TextView output=label(mode==ProbeService.LAYERS ? "Impulsi · 36 livelli" :
+                mode==ProbeService.PAIRED ? "B/C · stessi ingressi" :
                 mode==ProbeService.STRIPES ? "Generazione A/B/C · CPU" :
                 mode==AcceleratorTest.CPU ? "Test isolato · Solo CPU" : "Test isolato · CPU e acceleratore",14,PAPER);
         output.setTextIsSelectable(true); add(feed,output,14);
@@ -873,7 +877,7 @@ public final class Main extends Activity {
                     int events=interruptions();
                     int selected=profile==Policy.AUTO ? 5 : profile;
                     engine.useThreads(selected);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.15 · LoRA IT 0.1\nFast · CPU · A originale · "+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · LoRA IT 0.1\nFast · CPU · A originale · "+
                             selected+" thread · "+trials.length+" sessioni indipendenti\n"+comparisonLabel);
                     boolean complete=OutputLora.compare(engine,bpe,trials,draft,
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -884,7 +888,7 @@ public final class Main extends Activity {
                 } else if (skills) {
                     int events=interruptions();
                     engine.useThreads(profile);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.15 · "+Policy.label(profile)+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · "+Policy.label(profile)+
                             " · "+engine.backend()+" · "+setup);
                     boolean complete=Ability.run(engine,bpe,Conversation.FREE.equals(system),
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -959,7 +963,7 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.15",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.16",report))).show());
         });
         progress(note);
     }
@@ -974,7 +978,7 @@ public final class Main extends Activity {
         int[] ids=bpe.prompt("quanto fa 4+4",false);
         int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.15 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -1152,7 +1156,7 @@ public final class Main extends Activity {
             Button copy=button("Copia risultati");
             copy.setOnClickListener(v->{
                 getSystemService(ClipboardManager.class).setPrimaryClip(
-                    ClipData.newPlainText("Shinkei Lab 0.15 · Risultati",result));
+                    ClipData.newPlainText("Shinkei Lab 0.16 · Risultati",result));
                 copy.setText("Risultati copiati");
             });
             add(feed,copy,6);

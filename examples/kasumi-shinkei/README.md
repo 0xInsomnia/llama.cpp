@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.15 · Shinkei Lab
+## Android 0.16 · Shinkei Lab
 
-Version code 18 supports two installation paths. Use
+Version code 19 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.14.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.15.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -29,7 +29,42 @@ outside Git.
 ### Test impulsi · CPU / enn
 
 Tap **Test impulsi · CPU / enn**, choose a mode and tap **Avvia**.
-The default **Generazione A/B/C · CPU · 6 × 32 token** runs six passes
+The default **B/C · stessi ingressi · 1 × 32 token** measures how much
+time the active-group path saves or costs on the same FFN inputs.
+Use **Copia risultati** for the per-layer breakdown. Keep the phone cool,
+unplugged and the app in the foreground.
+
+- One original 32-token Think pass at five CPU threads uses the fixed
+  arithmetic prompt. There is no separate warm-up for this pass. It records
+  total time, first token, long gaps, process major faults during T2–T32,
+  final mapped GGUF residency when available and the existing whole-phone
+  energy estimate. Gaps include callbacks. Fault counts cover native body
+  and head computation. A high count alone cannot identify the cause of
+  a pause. No power estimate is assigned to B or C.
+- T8 and T16 determine the order within each 128-column block. T17–T32
+  supply 16 held-out vectors per layer. The service copies those inputs
+  and the three Q6_K down matrices for layers 3, 18 and 36. It destroys
+  the original engine before packing and measuring one layer at a time.
+- Both paths use the same INT8 layout, weights and five-thread CPU pool.
+  B retains every group. C omits only exact zero quartets. The two
+  calibration inputs warm up both paths. Timings include activation
+  quantization, permutation, list construction and matrix multiplication.
+  They exclude weight packing and output validation.
+- For each held-out input, four blocks run in alternating BCCB and CBBC
+  order. The order of the 16 inputs reverses on successive rounds.
+  All 2,560 output values must be finite and equal on all four calls.
+  The three layers yield 384 B/C pairs, with repeated inputs.
+- Each block averages two times per method. Per-layer times and relative
+  changes use the median across blocks for each input, followed by the
+  median across inputs. The summary sums the three typical layer times for
+  each token before computing its relative change. A negative change favors C.
+  Each input gets one vote. The report also shows unbalanced single-order
+  medians and a separate median over blocks with zero major faults. Missing
+  counters stay unknown. Neither diagnostic filters the main result.
+- These isolated timings cannot establish a chat speedup, energy savings
+  or answer quality. They estimate the cost of skipping on three matrices.
+
+**Generazione A/B/C · CPU · 6 × 32 token** runs six passes
 through the full decoder in the isolated process. Keep the app visible and
 the phone cool and unplugged. This experiment requires the original GGUF
 and leaves the normal chat, LoRA settings and any existing cache alone.
@@ -51,15 +86,15 @@ There is no NNAPI call or persistent weight conversion.
   intervals and 93 modified projections per B or C run.
 - The summary compares sums of the two decode times per method and counts
   pairwise wins within each half. Negative time changes mean faster.
-  The C / B comparison isolates skipping, B / A includes quantization
-  and layout. The full report includes total time, first token, long gaps,
+  C / B includes run-to-run effects such as memory stalls. B / A also
+  includes quantization and layout. The full report includes total time, first token, long gaps,
   process major faults, thermal status and available whole-phone energy
   estimates per token. Total time, faults and energy include the prompt.
   Calibration and packing are reported separately. Interruptions retain the
   last completed pass. Two runs per method are exploratory. Matched decisions
   on a single short sequence do not establish answer quality or battery life.
 
-The three other modes run the full CPU projections first.
+The remaining three modes run the full CPU projections first.
 
 - **Breve** checks only the small graph on the accelerator.
 - **Solo CPU · gruppi attivi** skips NNAPI entirely, including device enumeration.
@@ -261,7 +296,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.15 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.16 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -306,7 +341,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.15. It adds a short
+**Stile · Libera** is the initial chat setting in 0.16. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -702,11 +737,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.15. The packager checks the layer,
-live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
+Build a fresh native library for 0.16. The packager checks the layer,
+paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.15 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.16 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -747,7 +782,7 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest,StripeTest}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest,StripeTest,PairedTest}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
@@ -756,6 +791,7 @@ java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckScene jni/vocab.bin
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAccelerator jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckStripe jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckPaired jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLayers jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLab jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAbility jni/vocab.bin free <think.gguf
@@ -801,7 +837,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.15 runtime stability must be measured on the device.
+0.16 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned
