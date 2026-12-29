@@ -15,7 +15,11 @@ final class LayerTest {
     static final class Battery {
         final long nWh,uAh;
         final int mV;
-        Battery(long energy,long charge,int voltage) { nWh=energy; uAh=charge; mV=voltage; }
+        final long uA;
+        Battery(long energy,long charge,int voltage) { this(energy,charge,voltage,0); }
+        Battery(long energy,long charge,int voltage,long microamps) {
+            nWh=energy; uAh=charge; mV=voltage; uA=microamps;
+        }
     }
 
     // Reject a coarse or missing counter. Two separate drops are required.
@@ -52,7 +56,7 @@ final class LayerTest {
         try {
             int[] prompt=bpe.prompt("quanto fa 4+4",false);
             int[][] ids=new int[2][TOKENS];
-            StringBuilder info=new StringBuilder("Shinkei Lab 0.12 · Impulsi · 36 livelli\nCPU · 5 thread · A originale · Cache 512 · LoRA spento");
+            StringBuilder info=new StringBuilder("Shinkei Lab 0.13 · Impulsi · 36 livelli\nCPU · 5 thread · A originale · Cache 512 · LoRA spento");
             for (int pass=0;pass<2;pass++) {
                 check(stop);
                 String label=pass==0 ? "Originale" : "Originale con raccolta";

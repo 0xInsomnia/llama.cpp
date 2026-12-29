@@ -9,6 +9,10 @@ final class Engine implements AutoCloseable {
     private static native long create(int fd, int threads, boolean vulkan, int capacity, boolean inspect);
     private static native double[] layerProbe(long ptr,int layer);
     static native String devices();
+    private static native double[] fullFFN(long ptr,int layer);
+    private static native String ennTrial(long ptr,int variant,boolean full);
+    double[] fullMatrix(int layer) { return fullFFN(handle,layer); }
+    String accelerator(int variant,boolean full) { return ennTrial(handle,variant,full); }
     double[] measureLayer(int layer) { return layerProbe(handle,layer); }
     private static native void tune(long ptr, int threads,boolean fast);
     private static native void interrupt(long ptr);

@@ -57,10 +57,13 @@ if hashlib.sha256(raw).hexdigest() != "b12a8fef70b1da4e8b507d4bca37b4144215546c3
 PYLORA
 fi
 native="$work/lib/arm64-v8a/libshinkei.so"
-# 0.12 requires a fresh native build including the FFN probe.
+# 0.13 requires the full FFN and driver probes.
 strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 "$strip" --strip-unneeded "$1" -o "$native"
-"${strip%/*}/llvm-nm" -D --defined-only "$native" | grep ' Java_it_kasumi_shinkei_Engine_layerProbe$'
+"${strip%/*}/llvm-nm" -D --defined-only "$native" > "$work/symbols"
+for method in layerProbe fullFFN ennTrial; do
+    grep " Java_it_kasumi_shinkei_Engine_${method}$" "$work/symbols"
+done
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
 # The original Lab signing identity supports an in-place Lab update.
 # Leave the separate developer build intact unless explicitly selected.

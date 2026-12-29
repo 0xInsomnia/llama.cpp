@@ -70,7 +70,7 @@ public final class Main extends Activity {
     private ScrollView scroll;
     private EditText prompt;
     private TextView status,meters,storage;
-    private Button export,select,send,direct,reason,cores,bench,layers,clear;
+    private Button export,select,send,direct,reason,cores,bench,layers,enn,clear;
 
     private int dp(int px) { return Math.round(px*getResources().getDisplayMetrics().density); }
     private GradientDrawable surface(int color) {
@@ -150,7 +150,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.12   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.13   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
@@ -162,6 +162,15 @@ public final class Main extends Activity {
         LinearLayout tests=box(LinearLayout.HORIZONTAL);
         cores=button(Policy.label(threads)); bench=button("Benchmark");
         cell(tests,cores,1); cell(tests,bench,1); add(feed,tests,10);
+        enn=button("Test enn · INT8 e impulsi");
+        add(feed,enn,8);
+        enn.setOnClickListener(v->new AlertDialog.Builder(this)
+                .setTitle("Acceleratore enn e CPU")
+                .setMessage("Kasumi genera 32 token su CPU e usa i campioni per provare il driver enn e tre matrici complete. "
+                    +"Il test segnala anche le operazioni rifiutate. La chat resta invariata.\n\n"
+                    +"Tieni l’app in primo piano e il telefono scollegato. Stop attende la fine della chiamata al driver.")
+                .setNegativeButton("Annulla",null)
+                .setPositiveButton("Avvia",(dialog,which)->launchLayers(true)).show());
         layers=button("Impulsi · 36 livelli");
         add(feed,layers,6);
         layers.setOnClickListener(v->new AlertDialog.Builder(this)
@@ -170,7 +179,7 @@ public final class Main extends Activity {
                     +"Il test usa il GGUF originale e lascia invariata la chat.\n\n"
                     +"Tieni Kasumi in primo piano e scollega il caricatore per stimare il consumo del telefono.")
                 .setNegativeButton("Annulla",null)
-                .setPositiveButton("Avvia",(dialog,which)->launchLayers()).show());
+                .setPositiveButton("Avvia",(dialog,which)->launchLayers(false)).show());
         LinearLayout advanced=box(LinearLayout.HORIZONTAL);
         placement=button("Core · Android");
         accelerator=button("Vulkan · Spento");
@@ -482,7 +491,7 @@ public final class Main extends Activity {
     }
     private void busy() {
         stopped=false; running=true;
-        for (View v:new View[]{style,ability,lora,weights,placement,accelerator,export,select,clear,cores,bench,layers,direct,reason,prompt}) v.setEnabled(false);
+        for (View v:new View[]{style,ability,lora,weights,placement,accelerator,export,select,clear,cores,bench,layers,enn,direct,reason,prompt}) v.setEnabled(false);
         send.setText("Stop"); send.setEnabled(true); send.setAlpha(1);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
@@ -491,6 +500,7 @@ public final class Main extends Activity {
         for (View v:new View[]{style,ability,lora,weights,placement,accelerator,export,select,clear,cores,direct,reason,prompt}) v.setEnabled(true);
         send.setEnabled(model!=null); send.setAlpha(model==null ? 0.5f : 1f);
         ability.setEnabled(model!=null); ability.setAlpha(model==null ? 0.5f : 1f);
+        enn.setEnabled(model!=null); enn.setAlpha(model==null ? 0.5f : 1f);
         layers.setEnabled(model!=null); layers.setAlpha(model==null ? 0.5f : 1f);
         bench.setEnabled(model!=null); bench.setAlpha(model==null ? 0.5f : 1f);
         send.setText("Invia"); getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -669,12 +679,12 @@ public final class Main extends Activity {
             if (follow) bottom();
         });
     }
-    private void launchLayers() {
+    private void launchLayers(boolean driver) {
         if (running || model==null) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(prompt.getWindowToken(),0);
         busy();
         final int events=interruptions();
-        TextView output=label("Impulsi · 36 livelli · CPU",14,PAPER);
+        TextView output=label(driver ? "Test enn · INT8 e impulsi" : "Impulsi · 36 livelli · CPU",14,PAPER);
         output.setTextIsSelectable(true); add(feed,output,14);
         TextView stats=label("",13,MUTED); add(feed,stats,6);
         bottom(); status.setText("Preparazione…");
@@ -694,14 +704,17 @@ public final class Main extends Activity {
                 LayerTest.Result result;
                 try (ParcelFileDescriptor file=getContentResolver().openFileDescriptor(model,"r")) {
                     if (file==null || file.getStatSize()<0) throw new IOException("Scegli il GGUF nella memoria interna.");
-                    result=LayerTest.run(engine,file.getFd(),bpe,
+                    if (driver) result=AcceleratorTest.run(engine,file.getFd(),bpe,
+                        ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
+                        this::progress,()->Device.battery(this));
+                    else result=LayerTest.run(engine,file.getFd(),bpe,
                         ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
                         this::progress,()->Device.battery(this));
                 }
                 if (stopped) return;
                 String report=result.full+"\n\nPrima del test\n"+before+"\nDopo il rilascio del modello\n"+sample();
                 showReport(output,stats,report,"Prova separata dalla chat. Copia risultati include tutti i dettagli.",result.summary);
-                progress("Test impulsi terminato");
+                progress(driver ? "Test enn terminato" : "Test impulsi terminato");
             } catch (Exception e) {
                 update(stats,stopped ? "Interrotto" : "Test non completato · "+e.getMessage());
                 progress("Test non completato");
@@ -810,7 +823,7 @@ public final class Main extends Activity {
                     int events=interruptions();
                     int selected=profile==Policy.AUTO ? 5 : profile;
                     engine.useThreads(selected);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.12 · LoRA IT 0.1\nFast · CPU · A originale · "+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.13 · LoRA IT 0.1\nFast · CPU · A originale · "+
                             selected+" thread · "+trials.length+" sessioni indipendenti\n"+comparisonLabel);
                     boolean complete=OutputLora.compare(engine,bpe,trials,draft,
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -821,7 +834,7 @@ public final class Main extends Activity {
                 } else if (skills) {
                     int events=interruptions();
                     engine.useThreads(profile);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.12 · "+Policy.label(profile)+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.13 · "+Policy.label(profile)+
                             " · "+engine.backend()+" · "+setup);
                     boolean complete=Ability.run(engine,bpe,Conversation.FREE.equals(system),
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -896,7 +909,7 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.12",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.13",report))).show());
         });
         progress(note);
     }
@@ -911,7 +924,7 @@ public final class Main extends Activity {
         int[] ids=bpe.prompt("quanto fa 4+4",false);
         int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.12 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.13 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -1076,11 +1089,11 @@ public final class Main extends Activity {
         update(stats,note);
         runOnUiThread(()->{
             if (summary!=null) {
-                Button details=button("Dettagli · 36 livelli");
+                Button details=button("Dettagli del test");
                 details.setOnClickListener(v->{
                     boolean expand=!details.isSelected();
                     details.setSelected(expand);
-                    details.setText(expand ? "Mostra riepilogo" : "Dettagli · 36 livelli");
+                    details.setText(expand ? "Mostra riepilogo" : "Dettagli del test");
                     output.setText(expand ? result : summary);
                     scroll.post(()->scroll.scrollTo(0,output.getTop()));
                 });
@@ -1089,7 +1102,7 @@ public final class Main extends Activity {
             Button copy=button("Copia risultati");
             copy.setOnClickListener(v->{
                 getSystemService(ClipboardManager.class).setPrimaryClip(
-                    ClipData.newPlainText("Shinkei Lab 0.12 · Risultati",result));
+                    ClipData.newPlainText("Shinkei Lab 0.13 · Risultati",result));
                 copy.setText("Risultati copiati");
             });
             add(feed,copy,6);

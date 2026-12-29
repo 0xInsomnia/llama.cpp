@@ -39,12 +39,14 @@ final class Device {
                 i.getIntExtra(BatteryManager.EXTRA_STATUS,-1)!=BatteryManager.BATTERY_STATUS_DISCHARGING) return null;
             BatteryManager manager=context.getSystemService(BatteryManager.class);
             if (manager==null) return null;
-            long energy=-1,charge=-1;
+            long energy=-1,charge=-1,current=0;
             try { energy=manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER); }
             catch (RuntimeException ignored) {}
             try { charge=manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER); }
             catch (RuntimeException ignored) {}
-            return new LayerTest.Battery(energy,charge,i.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1));
+            try { current=manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW); }
+            catch (RuntimeException ignored) {}
+            return new LayerTest.Battery(energy,charge,i.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1),current);
         } catch (RuntimeException ignored) { return null; }
     }
 

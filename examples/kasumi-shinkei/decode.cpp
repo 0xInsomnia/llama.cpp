@@ -22,7 +22,8 @@
 #include <jni.h>
 #include "mixed-lab.h"
 #include "output-lora.h"
-#include "layer-probe.h"
+#include "ffn-lab.h"
+#include "enn-lab.h"
 #ifdef __ANDROID__
 #include <dlfcn.h>
 struct ANeuralNetworksDevice;
@@ -641,6 +642,40 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_layerPro
         auto result=env->NewDoubleArray(v.size());
         if (result) env->SetDoubleArrayRegion(result,0,v.size(),v.data());
         return result;
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return nullptr;
+    }
+}
+
+static engine & ready_lab(jlong ptr,int layer) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (!d || !d->probe || d->captured!=lab::samples || d->backend!="CPU" ||
+        d->mixed || d->adapter || d->active!=5 || !d->pool || layer<0 || layer>=layers)
+        throw std::runtime_error("Servono quattro campioni CPU a cinque thread");
+    if (d->interrupted.load()) throw std::runtime_error("Interrotto");
+    return *d;
+}
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_fullFFN(
+        JNIEnv * env,jclass,jlong ptr,jint index) {
+    try {
+        auto & d=ready_lab(ptr,index);
+        const auto v=lab::ffn_lab::measure(d.probe->records.at(index),d.interrupted,d.pool.get());
+        auto result=env->NewDoubleArray(v.size());
+        if (result) env->SetDoubleArrayRegion(result,0,v.size(),v.data());
+        return result;
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return nullptr;
+    }
+}
+extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_ennTrial(
+        JNIEnv * env,jclass,jlong ptr,jint variant,jboolean full) {
+    try {
+        auto & d=ready_lab(ptr,17);
+        if (variant<0 || variant>3) throw std::runtime_error("Formato di prova non valido");
+        auto text=lab::driver_trial(d.probe->records.at(17),variant,full,d.interrupted);
+        return env->NewStringUTF(text.c_str());
     } catch (const std::exception & e) {
         fail(env,e.what());
         return nullptr;
