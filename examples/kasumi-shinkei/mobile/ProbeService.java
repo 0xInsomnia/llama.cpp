@@ -1,0 +1,92 @@
+package it.kasumi.shinkei;
+
+import android.app.Service;
+import android.content.Intent;
+import android.os.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** Private :probe process. No persisted URI, chat text or user settings. */
+public final class ProbeService extends Service {
+    static final int RUN=1, STOP=2, PHASE=3, PART=4, DONE=5, FAILED=6;
+    static final int LAYERS=-1;
+    private static final AtomicBoolean active=new AtomicBoolean();
+    private volatile boolean cancelled;
+    private volatile Engine engine;
+    private Messenger incoming;
+
+    @Override public IBinder onBind(Intent intent) {
+        if (incoming==null) incoming=new Messenger(new Handler(getMainLooper(),this::receive));
+        return incoming.getBinder();
+    }
+
+    private boolean receive(Message msg) {
+        if (msg.sendingUid!=android.os.Process.myUid()) return true;
+        if (msg.what==STOP) { stopRun(); return true; }
+        if (msg.what!=RUN || msg.replyTo==null) return true;
+        Messenger target=msg.replyTo;
+        int mode=msg.arg1;
+        ParcelFileDescriptor file=msg.getData().getParcelable("file");
+        if (file==null || mode<LAYERS || mode>AcceleratorTest.EXTENDED || !active.compareAndSet(false,true)) {
+            if (file!=null) try { file.close(); } catch (Exception ignored) {}
+            send(target,FAILED,"Servizio occupato o richiesta non valida","");
+            return true;
+        }
+        cancelled=false;
+        new Thread(()->run(target,file,mode),"Shinkei-probe").start();
+        return true;
+    }
+
+    private void send(Messenger target,int kind,String value,String summary) {
+        Message msg=Message.obtain(null,kind);
+        Bundle data=new Bundle();
+        data.putString("value",value);
+        data.putString("summary",summary);
+        msg.setData(data);
+        try { target.send(msg); }
+        catch (RemoteException disconnected) { stopRun(); }
+    }
+
+    private void run(Messenger target,ParcelFileDescriptor file,int mode) {
+        Consumer<String> progress=s->send(target,PHASE,s,"");
+        Consumer<String> checkpoint=s->send(target,PART,s,"");
+        BooleanSupplier stop=()->cancelled || Device.thermalLevel(this)>=3;
+        LayerTest.Result result=null;
+        String error="Test interrotto";
+        try (ParcelFileDescriptor fd=file) {
+            progress.accept("Avvio processo di prova");
+            if (!Engine.available) throw new IllegalStateException("Libreria ARM64 non disponibile");
+            Bpe bpe=new Bpe(getAssets().open("vocab.bin"));
+            if (stop.getAsBoolean()) throw new IllegalStateException(error);
+            try (Engine local=new Engine()) {
+                engine=local;
+                result=mode==LAYERS
+                        ? LayerTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this))
+                        : AcceleratorTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),mode,checkpoint);
+            }
+        } catch (Exception | LinkageError | OutOfMemoryError problem) {
+            result=null;
+            error=problem.getClass().getSimpleName();
+            if (problem instanceof IllegalStateException && problem.getMessage()!=null)
+                error+=" · "+problem.getMessage();
+        } finally {
+            engine=null;
+            active.set(false);
+        }
+        if (cancelled || result==null) send(target,FAILED,cancelled ? "Prova interrotta" : error,"");
+        else send(target,DONE,result.full,result.summary);
+    }
+
+    private void stopRun() {
+        cancelled=true;
+        Engine current=engine;
+        if (current!=null) current.stop();
+    }
+    @Override public boolean onUnbind(Intent intent) { stopRun(); return false; }
+    @Override public void onDestroy() { stopRun(); super.onDestroy(); }
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level>=TRIM_MEMORY_RUNNING_LOW && level!=TRIM_MEMORY_UI_HIDDEN) stopRun();
+    }
+}

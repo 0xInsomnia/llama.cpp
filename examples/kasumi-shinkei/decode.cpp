@@ -648,19 +648,75 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_layerPro
     }
 }
 
-static engine & ready_lab(jlong ptr,int layer) {
-    auto * d=reinterpret_cast<engine *>(ptr);
-    if (!d || !d->probe || d->captured!=lab::samples || d->backend!="CPU" ||
-        d->mixed || d->adapter || d->active!=5 || !d->pool || layer<0 || layer>=layers)
-        throw std::runtime_error("Servono quattro campioni CPU a cinque thread");
-    if (d->interrupted.load()) throw std::runtime_error("Interrotto");
-    return *d;
+// A detached replay owns all of its buffers. No pointers into the GGUF,
+// graph arena, activation scratch or inference pool outlive the engine.
+struct replay_data {
+    struct saved {
+        std::vector<uint8_t> bytes;
+        lab::layer_probe::record sample;
+    };
+    arena meta{ggml_init({1u<<20,nullptr,true}),ggml_free};
+    std::array<saved,3> data;
+    std::atomic<bool> interrupted{false};
+    std::unique_ptr<ggml_threadpool,decltype(&ggml_threadpool_free)> pool{nullptr,ggml_threadpool_free};
+    static constexpr int selected[]={2,17,35};
+    explicit replay_data(const engine & e) {
+        if (!meta) throw std::runtime_error("Memoria insufficiente");
+        for (size_t i=0;i<data.size();i++) {
+            if (e.interrupted.load()) throw std::runtime_error("Interrotto");
+            auto & src=e.probe->records.at(selected[i]);
+            auto & dst=data[i];
+            auto * w=ggml_new_tensor_2d(meta.get(),GGML_TYPE_Q6_K,intermediate,width);
+            if (!src.weight || !src.weight->data || !ggml_is_contiguous(src.weight) ||
+                src.weight->type!=w->type || ggml_nbytes(src.weight)!=ggml_nbytes(w))
+                throw std::runtime_error("Matrice FFN non valida");
+            dst.bytes.resize(ggml_nbytes(w));
+            std::memcpy(dst.bytes.data(),src.weight->data,dst.bytes.size());
+            w->data=dst.bytes.data();
+            dst.sample.weight=w;
+            dst.sample.xs=src.xs;
+        }
+    }
+    const lab::layer_probe::record & get(int index) const {
+        if (interrupted.load()) throw std::runtime_error("Interrotto");
+        for (size_t i=0;i<data.size();i++) if (selected[i]==index) return data[i].sample;
+        throw std::runtime_error("Livello non raccolto");
+    }
+};
+
+extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_saveReplay(
+        JNIEnv * env,jclass,jlong ptr) {
+    try {
+        auto * d=reinterpret_cast<engine *>(ptr);
+        if (!d || !d->probe || d->captured!=lab::samples || d->backend!="CPU" ||
+            d->mixed || d->adapter || d->active!=5 || !d->pool)
+            throw std::runtime_error("Servono quattro campioni CPU a cinque thread");
+        return reinterpret_cast<jlong>(new replay_data(*d));
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return 0;
+    }
 }
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_closeReplay(JNIEnv *,jclass,jlong ptr) {
+    delete reinterpret_cast<replay_data *>(ptr);
+}
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_stopReplay(JNIEnv *,jclass,jlong ptr) {
+    if (ptr) reinterpret_cast<replay_data *>(ptr)->interrupted.store(true);
+}
+
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_fullFFN(
         JNIEnv * env,jclass,jlong ptr,jint index) {
     try {
-        auto & d=ready_lab(ptr,index);
-        const auto v=lab::ffn_lab::measure(d.probe->records.at(index),d.interrupted,d.pool.get());
+        if (!ptr) throw std::runtime_error("Campioni non disponibili");
+        auto & d=*reinterpret_cast<replay_data *>(ptr);
+        const auto & record=d.get(index);
+        if (!d.pool) {
+            auto params=ggml_threadpool_params_default(5);
+            params.poll=0;
+            d.pool.reset(ggml_threadpool_new(&params));
+            if (!d.pool) throw std::runtime_error("Thread CPU non disponibili");
+        }
+        const auto v=lab::ffn_lab::measure(record,d.interrupted,d.pool.get());
         auto result=env->NewDoubleArray(v.size());
         if (result) env->SetDoubleArrayRegion(result,0,v.size(),v.data());
         return result;
@@ -672,9 +728,11 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_fullFFN(
 extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_ennTrial(
         JNIEnv * env,jclass,jlong ptr,jint variant,jboolean full) {
     try {
-        auto & d=ready_lab(ptr,17);
+        if (!ptr) throw std::runtime_error("Campioni non disponibili");
+        auto & d=*reinterpret_cast<replay_data *>(ptr);
+        d.pool.reset();
         if (variant<0 || variant>3) throw std::runtime_error("Formato di prova non valido");
-        auto text=lab::driver_trial(d.probe->records.at(17),variant,full,d.interrupted);
+        auto text=lab::driver_trial(d.get(17),variant,full,d.interrupted);
         return env->NewStringUTF(text.c_str());
     } catch (const std::exception & e) {
         fail(env,e.what());
@@ -688,7 +746,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_devices(JNIEn
     std::string text;
 #ifdef __ANDROID__
     using device=ANeuralNetworksDevice;
-    void * lib=dlopen("libneuralnetworks.so",RTLD_NOW|RTLD_LOCAL);
+    void * lib=lab::nn_library();
     if (lib) {
         auto count=reinterpret_cast<int(*)(uint32_t *)>(dlsym(lib,"ANeuralNetworks_getDeviceCount"));
         auto get=reinterpret_cast<int(*)(uint32_t,device **)>(dlsym(lib,"ANeuralNetworks_getDevice"));
@@ -707,7 +765,6 @@ extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_devices(JNIEn
                     text+=label[j]>=32 && label[j]<=126 ? label[j] : '?';
             }
         }
-        dlclose(lib);
     }
 #endif
     return env->NewStringUTF(text.empty() ? "n.d." : text.c_str());

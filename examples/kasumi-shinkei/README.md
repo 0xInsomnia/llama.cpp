@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.13 · Shinkei Lab
+## Android 0.13.1 · Shinkei Lab
 
-Version code 14 supports two installation paths. Use
+Version code 15 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.12.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.13.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -28,12 +28,41 @@ outside Git.
 
 ### Test enn · INT8 e impulsi
 
-Tap **Test enn · INT8 e impulsi** and **Avvia**. Start unplugged, with
+Tap **Test enn · INT8 e impulsi**, choose a mode and tap **Avvia**.
+All three modes run the full CPU projections first.
+
+- **Breve** (default) checks only the small graph on the accelerator.
+- **Solo CPU** skips NNAPI entirely, including device enumeration.
+- **Esteso** attempts large graphs only for formats validated on the
+  small graph in the same run.
+
+Start unplugged, with
 normal thermal status. Keep the app in the foreground. **Copia risultati**
 includes all details. This separate experiment uses the same fixed Think
 prompt as the layer test. It opens a temporary original-weight CPU engine
 with five threads, 512 slots and no LoRA. One 32-token generation supplies
 all inputs. Replays never write to model weights or chat state.
+
+After collection the test copies three original down projections and
+the input samples into an independent replay buffer (about 59 MiB).
+It closes the model mapping, state and original worker pool before the
+matrix benchmarks. Generation and collection still need the full model.
+
+Both this test and **Impulsi · 36 livelli** run in a private bound
+service in the separate `:probe` process. The app passes a read-only
+descriptor and the test selection. It tracks the last reported phase
+and keeps partial accelerator results locally. Disconnection, cancellation
+and a 20-second bind or 90-second inactivity timeout end the UI wait.
+The UI never automatically retries a failed test. A stuck native call
+can outlive cancellation and Android can still stop the entire app.
+An unfinished checkpoint can be recovered when the app reopens.
+
+**Diagnosi chiusure** shows up to five recent abnormal exits for the
+app and its test process from the past 48 hours, when Android provides
+them (API 30+). The report includes category, relative age and status
+without stack traces or chat text. An earlier exit can be unrelated to
+the latest test. For a suspected driver failure, compare **Solo CPU**
+and **Breve** before considering **Esteso**.
 
 #### Driver experiment
 
@@ -49,8 +78,8 @@ Timeouts are hints. Stop takes effect between synchronous driver calls.
 
 The graph uses either a fully connected projection or an equivalent 1 × 1
 convolution, with signed or unsigned 8-bit asymmetric tensors, zero bias
-and no fused activation. The two shapes cover the first 128 rows and 256
-inputs of layer 18 and then its complete 2,560 × 9,728 down projection.
+and no fused activation. The small graph uses the first 128 rows and 256 inputs of layer 18.
+The optional full graph covers its 2,560 × 9,728 down projection.
 Indices in reports start at 1. Quantization uses one scale per tensor on
 the actual layer weights and four activation vectors at T8, T16, T24 and
 T32. This is a feasibility test calibrated on those samples only.
@@ -154,7 +183,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.13 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.13.1 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -199,7 +228,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.13. It adds a short
+**Stile · Libera** is the initial chat setting in 0.13.1. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -595,11 +624,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.13. The packager checks the layer,
+Build a fresh native library for 0.13.1. The packager checks the layer,
 full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.13 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.13.1 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -669,7 +698,9 @@ mkdir -p jni/mock/headers
 ln -s "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/android" jni/mock/headers/android
 c++ -std=c++17 -O3 -fPIC -shared -Ijni/mock/headers mobile/tests/mock-nn.cpp -o jni/mock/libneuralnetworks.so
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -DSHINKEI_NN_TEST -Ijni/mock/headers -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/mock/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-LD_LIBRARY_PATH="$PWD/jni/mock" java -Xcheck:jni -Djava.library.path=jni/mock -cp jni it.kasumi.shinkei.CheckAccelerator jni/vocab.bin mock <think.gguf
+for scenario in cpu short mock; do
+    LD_LIBRARY_PATH="$PWD/jni/mock" java -Xcheck:jni -Djava.library.path=jni/mock -cp jni it.kasumi.shinkei.CheckAccelerator jni/vocab.bin "$scenario" <think.gguf || exit 1
+done
 ```
 
 With a Vulkan development environment and a working compute driver:
@@ -689,7 +720,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.13 runtime stability must be measured on the device.
+0.13.1 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

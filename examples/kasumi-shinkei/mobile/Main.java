@@ -56,11 +56,16 @@ public final class Main extends Activity {
     @Override public void onPause() {
         foreground=false;
         pauses++;
+        stopProbe("Prova sospesa · app in pausa");
         if (inProbe) engine.stop();
         super.onPause();
     }
     private int headroom() {
         return foreground && !stopped ? Device.headroom(this) : -1;
+    }
+    private ProbeClient probeClient;
+    private void stopProbe(String reason) {
+        if (probeClient!=null) probeClient.cancel(reason);
     }
     private boolean running,fast;
     private int threads;
@@ -116,6 +121,13 @@ public final class Main extends Activity {
 
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
+        if (!Engine.available) {
+            TextView problem=label("Shinkei Lab 0.13.1\nLibreria ARM64 non caricata. Il GGUF resta invariato.",17,PAPER);
+            problem.setPadding(dp(20),dp(64),dp(20),dp(20));
+            problem.setBackgroundColor(DARK);
+            setContentView(problem);
+            return;
+        }
         prefs=getPreferences(MODE_PRIVATE);
         instructions=prefs.getString("style09",Conversation.FREE);
         scene=prefs.getBoolean("scene11",false);
@@ -150,7 +162,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.13   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.13.1   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
@@ -164,13 +176,31 @@ public final class Main extends Activity {
         cell(tests,cores,1); cell(tests,bench,1); add(feed,tests,10);
         enn=button("Test enn · INT8 e impulsi");
         add(feed,enn,8);
-        enn.setOnClickListener(v->new AlertDialog.Builder(this)
-                .setTitle("Acceleratore enn e CPU")
-                .setMessage("Kasumi genera 32 token su CPU e usa i campioni per provare il driver enn e tre matrici complete. "
-                    +"Il test segnala anche le operazioni rifiutate. La chat resta invariata.\n\n"
-                    +"Tieni l’app in primo piano e il telefono scollegato. Stop attende la fine della chiamata al driver.")
+        enn.setOnClickListener(v->{
+            String[] options={"Breve · CPU + enn su matrice piccola","Solo CPU · escludi enn",
+                    "Esteso · matrici grandi se compatibili"};
+            int[] choice={AcceleratorTest.SHORT};
+            new AlertDialog.Builder(this).setTitle("Test isolato · 0.13.1")
+                .setSingleChoiceItems(options,choice[0],(dialog,index)->choice[0]=index)
                 .setNegativeButton("Annulla",null)
-                .setPositiveButton("Avvia",(dialog,which)->launchLayers(true)).show());
+                .setPositiveButton("Avvia",(dialog,which)->launchLayers(choice[0])).show();
+        });
+        Button diagnosis=button("Diagnosi chiusure");
+        add(feed,diagnosis,6);
+        diagnosis.setOnClickListener(v->{
+            if (running) return;
+            worker.execute(()->{
+                String history=ProbeHistory.read(this);
+                runOnUiThread(()->{
+                    if (isFinishing() || isDestroyed() || running) return;
+                    new AlertDialog.Builder(this).setTitle("Chiusure recenti · 48 ore")
+                        .setMessage(history)
+                        .setPositiveButton("Chiudi",null)
+                        .setNeutralButton("Copia",(dialog,which)->getSystemService(ClipboardManager.class)
+                            .setPrimaryClip(ClipData.newPlainText("Shinkei Lab",history))).show();
+                });
+            });
+        });
         layers=button("Impulsi · 36 livelli");
         add(feed,layers,6);
         layers.setOnClickListener(v->new AlertDialog.Builder(this)
@@ -179,7 +209,7 @@ public final class Main extends Activity {
                     +"Il test usa il GGUF originale e lascia invariata la chat.\n\n"
                     +"Tieni Kasumi in primo piano e scollega il caricatore per stimare il consumo del telefono.")
                 .setNegativeButton("Annulla",null)
-                .setPositiveButton("Avvia",(dialog,which)->launchLayers(false)).show());
+                .setPositiveButton("Avvia",(dialog,which)->launchLayers(ProbeService.LAYERS)).show());
         LinearLayout advanced=box(LinearLayout.HORIZONTAL);
         placement=button("Core · Android");
         accelerator=button("Vulkan · Spento");
@@ -291,12 +321,25 @@ public final class Main extends Activity {
             .putExtra(Intent.EXTRA_LOCAL_ONLY,true).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),PICK));
         send.setOnClickListener(v->{
-            if (running) { stopped=true; engine.stop(); send.setEnabled(false); status.setText("Arresto…"); return; }
+            if (running) {
+                stopped=true; engine.stop(); send.setEnabled(false); status.setText("Arresto…");
+                stopProbe("Interrotto con Stop");
+                return;
+            }
             String q=prompt.getText().toString().trim();
             if (q.isEmpty()) { prompt.setError("Scrivi una domanda."); return; }
             launch(q,Mode.CHAT);
         });
         ready();
+        String previous=prefs.getString(ProbeClient.PENDING,null);
+        if (previous!=null) {
+            TextView output=label("",14,PAPER),note=label("",13,MUTED);
+            output.setTextIsSelectable(true);
+            add(feed,output,14); add(feed,note,6);
+            showReport(output,note,"Shinkei Lab 0.13.1 · Prova precedente interrotta\n"+previous,
+                    "Risultati recuperati. Nessun riavvio automatico.");
+            prefs.edit().remove(ProbeClient.PENDING).apply();
+        }
         worker.execute(this::sample);
     }
 
@@ -679,48 +722,53 @@ public final class Main extends Activity {
             if (follow) bottom();
         });
     }
-    private void launchLayers(boolean driver) {
+    private void launchLayers(int mode) {
         if (running || model==null) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(prompt.getWindowToken(),0);
         busy();
         final int events=interruptions();
-        TextView output=label(driver ? "Test enn · INT8 e impulsi" : "Impulsi · 36 livelli · CPU",14,PAPER);
+        TextView output=label(mode==ProbeService.LAYERS ? "Impulsi · 36 livelli" :
+                mode==AcceleratorTest.CPU ? "Test isolato · Solo CPU" : "Test isolato · CPU e acceleratore",14,PAPER);
         output.setTextIsSelectable(true); add(feed,output,14);
         TextView stats=label("",13,MUTED); add(feed,stats,6);
         bottom(); status.setText("Preparazione…");
         worker.execute(()->{
             try {
-                inProbe=true;
                 engine.close();
-                if (Device.thermalLevel(this)>=2 || headroom()<768) {
-                    update(stats,"Riprova a telefono fresco e con più memoria disponibile.");
-                    progress("Test sospeso");
-                    return;
-                }
-                if (bpe==null) bpe=new Bpe(getAssets().open("vocab.bin"));
+                if (Device.thermalLevel(this)>=2 || headroom()<768)
+                    throw new IOException("Riprova a telefono fresco e con più memoria disponibile.");
                 verify();
-                if (stopped) return;
+                if (stopped || !foreground || events!=interruptions()) throw new IOException("Preparazione interrotta");
                 String before=sample();
-                LayerTest.Result result;
-                try (ParcelFileDescriptor file=getContentResolver().openFileDescriptor(model,"r")) {
-                    if (file==null || file.getStatSize()<0) throw new IOException("Scegli il GGUF nella memoria interna.");
-                    if (driver) result=AcceleratorTest.run(engine,file.getFd(),bpe,
-                        ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
-                        this::progress,()->Device.battery(this));
-                    else result=LayerTest.run(engine,file.getFd(),bpe,
-                        ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
-                        this::progress,()->Device.battery(this));
-                }
-                if (stopped) return;
-                String report=result.full+"\n\nPrima del test\n"+before+"\nDopo il rilascio del modello\n"+sample();
-                showReport(output,stats,report,"Prova separata dalla chat. Copia risultati include tutti i dettagli.",result.summary);
-                progress(driver ? "Test enn terminato" : "Test impulsi terminato");
+                ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(model,"r");
+                if (fd==null) throw new IOException("GGUF non accessibile.");
+                runOnUiThread(()->{
+                    if (isDestroyed() || isFinishing() || stopped || !foreground || events!=interruptions()) {
+                        try { fd.close(); } catch (IOException ignored) {}
+                        if (!isDestroyed()) { status.setText("Preparazione interrotta"); finishWork(); }
+                        return;
+                    }
+                    probeClient=new ProbeClient(this,prefs,fd,mode,this::progress,(report,summary,completed)->{
+                        probeClient=null;
+                        if (isDestroyed() || isFinishing()) return;
+                        status.setText(completed ? "Prova terminata" : "Prova interrotta");
+                        worker.execute(()->{
+                            String full=report+"\n\nPrima del test\n"+before+"\nDopo la prova\n"+Device.sample(this)+
+                                    "\n\nChiusure recenti · 48 ore\n"+ProbeHistory.read(this);
+                            runOnUiThread(()->{
+                                if (isDestroyed() || isFinishing()) return;
+                                showReport(output,stats,full,completed ? "Chat invariata. Copia risultati include tutti i dettagli." :
+                                        "Risultati parziali. Copia risultati include la diagnosi.",summary);
+                                prefs.edit().remove(ProbeClient.PENDING).apply();
+                                finishWork();
+                            });
+                        });
+                    });
+                    probeClient.start();
+                });
             } catch (Exception e) {
-                update(stats,stopped ? "Interrotto" : "Test non completato · "+e.getMessage());
-                progress("Test non completato");
-            } finally {
-                engine.close();
-                inProbe=false;
+                update(stats,stopped ? "Interrotto" : "Test non avviato · "+e.getMessage());
+                progress("Test non avviato");
                 finishWork();
             }
         });
@@ -823,7 +871,7 @@ public final class Main extends Activity {
                     int events=interruptions();
                     int selected=profile==Policy.AUTO ? 5 : profile;
                     engine.useThreads(selected);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.13 · LoRA IT 0.1\nFast · CPU · A originale · "+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.13.1 · LoRA IT 0.1\nFast · CPU · A originale · "+
                             selected+" thread · "+trials.length+" sessioni indipendenti\n"+comparisonLabel);
                     boolean complete=OutputLora.compare(engine,bpe,trials,draft,
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -834,7 +882,7 @@ public final class Main extends Activity {
                 } else if (skills) {
                     int events=interruptions();
                     engine.useThreads(profile);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.13 · "+Policy.label(profile)+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.13.1 · "+Policy.label(profile)+
                             " · "+engine.backend()+" · "+setup);
                     boolean complete=Ability.run(engine,bpe,Conversation.FREE.equals(system),
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -909,7 +957,7 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.13",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.13.1",report))).show());
         });
         progress(note);
     }
@@ -924,7 +972,7 @@ public final class Main extends Activity {
         int[] ids=bpe.prompt("quanto fa 4+4",false);
         int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.13 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.13.1 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -1102,7 +1150,7 @@ public final class Main extends Activity {
             Button copy=button("Copia risultati");
             copy.setOnClickListener(v->{
                 getSystemService(ClipboardManager.class).setPrimaryClip(
-                    ClipData.newPlainText("Shinkei Lab 0.13 · Risultati",result));
+                    ClipData.newPlainText("Shinkei Lab 0.13.1 · Risultati",result));
                 copy.setText("Risultati copiati");
             });
             add(feed,copy,6);
@@ -1113,13 +1161,17 @@ public final class Main extends Activity {
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level>=TRIM_MEMORY_RUNNING_LOW) {
-            if (level!=TRIM_MEMORY_UI_HIDDEN) memoryWarnings++;
+            if (level!=TRIM_MEMORY_UI_HIDDEN) {
+                memoryWarnings++;
+                stopProbe("Avviso memoria di Android");
+            }
             if (inProbe) engine.stop();
             if (!running) worker.execute(engine::close);
         }
     }
     @Override protected void onDestroy() {
         stopped=true; engine.stop();
+        stopProbe("Schermata chiusa");
         worker.execute(engine::close);
         super.onDestroy();
     }

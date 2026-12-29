@@ -119,9 +119,14 @@ struct driver_fixture {
 #if defined(__ANDROID__) || defined(SHINKEI_NN_TEST)
 // Resolve optional functions at runtime to preserve the app's API 28 floor.
 // Only the explicit single-device compilation entry point is bound.
+// Do not unload a vendor runtime between calls. It may still own
+// background threads or callbacks after a synchronous operation returns.
+inline void * nn_library() {
+    static void * const handle=dlopen("libneuralnetworks.so",RTLD_NOW|RTLD_LOCAL);
+    return handle;
+}
 struct nn_api {
-    void * handle=dlopen("libneuralnetworks.so",RTLD_NOW|RTLD_LOCAL);
-    ~nn_api() { if (handle) dlclose(handle); }
+    void * handle=nn_library();
 #define SHINKEI_FN(name) decltype(&ANeuralNetworks##name) name=handle ? \
     reinterpret_cast<decltype(&ANeuralNetworks##name)>(dlsym(handle,"ANeuralNetworks" #name)) : nullptr
     SHINKEI_FN(_getDeviceCount);

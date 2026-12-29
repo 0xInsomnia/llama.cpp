@@ -2,7 +2,13 @@ package it.kasumi.shinkei;
 
 /** A single worker owns inference. Only the stop signal crosses threads. File descriptor needed only during open. */
 final class Engine implements AutoCloseable {
-    static { System.loadLibrary("shinkei"); }
+    static final boolean available;
+    static {
+        boolean loaded=false;
+        try { System.loadLibrary("shinkei"); loaded=true; }
+        catch (UnsatisfiedLinkError ignored) {}
+        available=loaded;
+    }
     interface Listener {
         boolean onStep(int token, int position);
     }
@@ -11,8 +17,23 @@ final class Engine implements AutoCloseable {
     static native String devices();
     private static native double[] fullFFN(long ptr,int layer);
     private static native String ennTrial(long ptr,int variant,boolean full);
-    double[] fullMatrix(int layer) { return fullFFN(handle,layer); }
-    String accelerator(int variant,boolean full) { return ennTrial(handle,variant,full); }
+    private static native long saveReplay(long ptr);
+    private static native void closeReplay(long ptr);
+    private static native void stopReplay(long ptr);
+    private long replay;
+    double[] fullMatrix(int layer) { return fullFFN(replay,layer); }
+    String accelerator(int variant,boolean full) { return ennTrial(replay,variant,full); }
+
+    void detachReplay() {
+        long next=saveReplay(handle);
+        long old;
+        synchronized(this) {
+            old=handle;
+            handle=0;
+            replay=next;
+        }
+        destroy(old);
+    }
     double[] measureLayer(int layer) { return layerProbe(handle,layer); }
     private static native void tune(long ptr, int threads,boolean fast);
     private static native void interrupt(long ptr);
@@ -92,7 +113,7 @@ final class Engine implements AutoCloseable {
     void preferFast(boolean value) { fast=value; }
     void useThreads(int count) { tune(handle,count,fast); }
     String placement() { return placement(handle); }
-    synchronized void stop() { if (handle!=0) interrupt(handle); }
+    synchronized void stop() { if (handle!=0) interrupt(handle); if (replay!=0) stopReplay(replay); }
     String backend() { return backend(handle); }
     long[] counters() { return metrics(handle,true); }
     long[] fastCounters() { return metrics(handle,false); }
@@ -126,8 +147,9 @@ final class Engine implements AutoCloseable {
 
     @Override public void close() {
         cached=headOnly=adapterReady=false;
-        long old;
-        synchronized(this) { old=handle; handle=0; }
+        long old,saved;
+        synchronized(this) { old=handle; handle=0; saved=replay; replay=0; }
         if (old!=0) destroy(old);
+        if (saved!=0) closeReplay(saved);
     }
 }
