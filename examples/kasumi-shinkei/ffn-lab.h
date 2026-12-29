@@ -59,10 +59,11 @@ struct ffn_lab {
         }
     }
 
-    void prepare(int s,int path) {
+    void prepare(int s,int path) { prepare_input(r.xs.at(s).data(),path); }
+    void prepare_input(const float * x,int path) {
         grouped=path>=2;
         for (int b=0;b<parts;b++) {
-            scales[b]=encode(r.xs[s].data()+b*tile,activations[b]);
+            scales[b]=encode(x+b*tile,activations[b]);
             if (grouped) {
                 const auto a=activations[b];
                 for (int j=0;j<tile;j++) activations[b][j]=a[perm[b][j]];

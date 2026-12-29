@@ -48,7 +48,16 @@ final class Engine implements AutoCloseable {
     private static native void cacheFile(long ptr,String path,boolean create,boolean headOnly);
     private static native void destroy(long ptr);
     private static native void setAdapter(long ptr,byte[] verified);
-    private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, boolean hybrid, int[] baseline, Listener listener,float strength);
+    private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, int profile, int[] baseline, Listener listener,float strength);
+    private static native long[] stripeInfo(long ptr,boolean pack);
+    long[] stripes(boolean pack) { return stripeInfo(handle,pack); }
+    int calibrate(int[] prompt,Listener listener) {
+        return decode(handle,prompt,16,false,true,0,null,listener,0);
+    }
+    int stripePass(int[] prompt,int mode,int[] baseline,Listener listener) {
+        if (mode<0 || mode>2) throw new IllegalArgumentException();
+        return decode(handle,prompt,32,false,false,mode==0 ? 0 : mode+1,baseline,listener,0);
+    }
 
     private int threads,capacity;
     private boolean adapterReady;
@@ -68,7 +77,7 @@ final class Engine implements AutoCloseable {
         if (strength==0) return run(prompt,limit,reuse,listener);
         if (strength<0 || strength>100) throw new IllegalArgumentException("Intensità LoRA non valida");
         if (!adapterReady || gpu || cached) throw new IllegalStateException("LoRA IT non disponibile");
-        return decode(handle,prompt,limit,reuse,false,false,null,listener,strength/100f);
+        return decode(handle,prompt,limit,reuse,false,0,null,listener,strength/100f);
     }
 
     // Include all previous turn IDs and the entire requested output budget.
@@ -128,12 +137,12 @@ final class Engine implements AutoCloseable {
     int trial(int[] prompt,int limit,boolean capture,Listener listener) {
         if (limit!=32 && limit!=128) throw new IllegalArgumentException();
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,limit,false,capture,false,null,listener,0);
+        return decode(handle,prompt,limit,false,capture,0,null,listener,0);
     }
     long packMixed() { return mixedWeights(handle,true); }
     void releaseMixed() { if (handle!=0) mixedWeights(handle,false); }
     int compare(int[] prompt,boolean mixed,int[] baseline,Listener listener) {
-        return decode(handle,prompt,32,false,false,mixed,baseline,listener,0);
+        return decode(handle,prompt,32,false,false,mixed ? 1 : 0,baseline,listener,0);
     }
 
     // Warm both graphs and the output projection without retaining a
@@ -144,7 +153,7 @@ final class Engine implements AutoCloseable {
 
     int run(int[] prompt, int limit, boolean reuse, Listener listener) {
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,limit,reuse,false,false,null,listener,0);
+        return decode(handle,prompt,limit,reuse,false,0,null,listener,0);
     }
 
     @Override public void close() {

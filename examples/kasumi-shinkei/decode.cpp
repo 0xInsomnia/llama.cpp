@@ -22,7 +22,7 @@
 #include <jni.h>
 #include "mixed-lab.h"
 #include "output-lora.h"
-#include "ffn-lab.h"
+#include "stripe-decode.h"
 #include "enn-lab.h"
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -186,6 +186,7 @@ struct engine {
     static_assert(width==output_lora::inputs && vocab==output_lora::outputs);
     std::unique_ptr<output_lora> adapter;
     std::unique_ptr<lab::layer_probe> probe;
+    std::unique_ptr<lab::stripe_decode> stripes;
     bool collect=false;
     int captured=0;
     lab::samples_t snapshots{};
@@ -426,7 +427,7 @@ struct engine {
     }
 
     int run(const std::vector<int> & prompt, int limit, bool reuse,
-            const std::function<bool(int,int)> & progress, const int * replay=nullptr, float strength=0) {
+            const std::function<bool(int,int)> & progress, const int * replay=nullptr, float strength=0, int striped=0) {
         if (prompt.empty() || limit < 1 || limit > capacity ||
             prompt.size() + limit - 1 > size_t(capacity)) {
             throw std::runtime_error("Invalid prompt or generation limit");
@@ -436,6 +437,14 @@ struct engine {
         }
         placement eligible(prefer_fast ? maximum : 0);
         configure_pool(eligible.group);
+#ifdef SHINKEI_JNI
+        if (striped) {
+            prepare();
+            stripes->start(striped,active,pool.get(),plan);
+        }
+#else
+        (void)striped;
+#endif
         // Recurrent state cannot be rewound to a shorter prefix. Reset every
         // bank and KV slot if even one previously processed token differs.
         if (!reuse || processed.empty() || processed.size() >= prompt.size() ||
@@ -477,6 +486,11 @@ struct engine {
             prepare_token(global[0],pos);
             prepare_token(ring[0],pos);
             dirty_rows=pos+1;
+#ifdef SHINKEI_JNI
+            // Keep the entire prompt and first choice on the original path.
+            if (striped && emitted>0) stripes->compute(emitted);
+            else
+#endif
             if (ggml_graph_compute(graph, &plan) != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("GGML graph failed");
             }
@@ -863,7 +877,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
 extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_cacheFile(
         JNIEnv * env,jclass,jlong ptr,jstring path,jboolean create,jboolean head_only) {
     auto * d=reinterpret_cast<engine *>(ptr);
-    if (!d || d->mixed || d->backend!="CPU" || !path || !d->processed.empty()) {
+    if (!d || d->stripes || d->mixed || d->backend!="CPU" || !path || !d->processed.empty()) {
         fail(env,"Richiesto un nuovo motore CPU");
         return;
     }
@@ -891,7 +905,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_mixedWeights(
         JNIEnv * env,jclass,jlong ptr,jboolean prepare) {
     auto * d=reinterpret_cast<engine *>(ptr);
     try {
-        if (!d || d->cached()) throw std::runtime_error("Motore non disponibile per il test temporaneo");
+        if (!d || d->stripes || d->cached()) throw std::runtime_error("Motore non disponibile per il test temporaneo");
         d->select_mixed(false);
         d->mixed.reset();
         d->processed.clear();
@@ -916,7 +930,7 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_setAdapter(
     if (!d) { fail(env,"Motore non disponibile"); return; }
     d->adapter.reset();
     if (!verified) return;
-    if (d->backend!="CPU" || d->mixed || env->GetArrayLength(verified)!=jsize(output_lora::bytes)) {
+    if (d->backend!="CPU" || d->stripes || d->mixed || env->GetArrayLength(verified)!=jsize(output_lora::bytes)) {
         fail(env,"LoRA IT richiede CPU, pesi originali e adattatore verificato");
         return;
     }
@@ -933,23 +947,57 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_setAdapter(
     env->ReleaseByteArrayElements(verified,raw,JNI_ABORT);
 }
 
+extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_stripeInfo(
+        JNIEnv * env,jclass,jlong ptr,jboolean pack) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    try {
+        if (!d || !d->probe || d->adapter || d->mixed || d->backend!="CPU" || d->interrupted.load() ||
+            d->active!=5 || d->maximum!=5 || d->capacity!=512 || (pack && (d->stripes || d->captured!=2)))
+            throw std::runtime_error("Richiesta calibrazione FFN non valida");
+        if (pack) {
+            d->stripes=std::make_unique<lab::stripe_decode>(d->graph,*d->probe,d->interrupted);
+            d->processed.clear();
+            d->captured=0;
+        }
+        if (!d->stripes) throw std::runtime_error("Pesi FFN non pronti");
+        jlong v[7]={static_cast<jlong>(d->stripes->bytes)};
+        for (int i=0;i<3;i++) {
+            const auto & stage=d->stripes->stages[i];
+            v[1+i]=stage.calls;
+            v[4+i]=stage.silent;
+        }
+        auto out=env->NewLongArray(7);
+        if (out) env->SetLongArrayRegion(out,0,7,v);
+        return out;
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
-        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jboolean collect, jboolean hybrid, jintArray baseline, jobject listener, jfloat strength) {
+        JNIEnv * env, jclass, jlong ptr, jintArray ids, jint limit, jboolean reuse, jboolean collect, jint profile, jintArray baseline, jobject listener, jfloat strength) {
     auto * decoder = reinterpret_cast<engine *>(ptr);
     try {
         if (!decoder || !ids || !listener) { throw std::runtime_error("Missing engine or data"); }
         std::array<jint,32> replay{};
+        const bool hybrid=profile==1;
+        const int striped=profile>=2 ? profile-1 : 0;
+        if (profile<0 || profile>3 || (striped && (!baseline || !decoder->stripes || strength!=0)) ||
+            (decoder->stripes && (collect || hybrid || reuse || decoder->mixed || decoder->adapter)))
+            throw std::runtime_error("Sessione FFN isolata");
         if (decoder->cached() && (hybrid || baseline || collect))
             throw std::runtime_error("Sessione INT8 isolata");
         if (hybrid || baseline) {
-            if (limit!=32 || collect || reuse || !baseline || env->GetArrayLength(baseline)!=32 || !decoder->mixed)
+            if (limit!=32 || collect || reuse || !baseline || env->GetArrayLength(baseline)!=32 ||
+                (!decoder->mixed && !decoder->stripes))
                 throw std::runtime_error("Confronto non valido");
             env->GetIntArrayRegion(baseline,0,32,replay.data());
             if (env->ExceptionCheck()) return 0;
             for (int id:replay) if (id<0 || id>=vocab) throw std::runtime_error("Riferimento non valido");
         }
         decoder->interrupted.store(false,std::memory_order_relaxed);
-        decoder->collect=collect && !reuse && (limit==32 || limit==128);
+        decoder->collect=collect && !reuse && (limit==32 || limit==128 || (limit==16 && decoder->probe));
         decoder->captured=0;
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);
@@ -973,7 +1021,7 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
             const auto more = env->CallBooleanMethod(listener, callback, id, step);
             aborted = env->ExceptionCheck() || more != JNI_TRUE;
             return !aborted;
-        }, baseline ? replay.data() : nullptr,strength);
+        }, baseline ? replay.data() : nullptr,strength,striped);
         if (!decoder->cached()) decoder->select_mixed(false);
         if (baseline) decoder->processed.clear();
         decoder->collect=false;

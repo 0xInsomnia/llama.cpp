@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.14 · Shinkei Lab
+## Android 0.15 · Shinkei Lab
 
-Version code 17 supports two installation paths. Use
+Version code 18 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.13.2.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.14.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -29,17 +29,47 @@ outside Git.
 ### Test impulsi · CPU / enn
 
 Tap **Test impulsi · CPU / enn**, choose a mode and tap **Avvia**.
-All three modes run the full CPU projections first.
+The default **Generazione A/B/C · CPU · 6 × 32 token** runs six passes
+through the full decoder in the isolated process. Keep the app visible and
+the phone cool and unplugged. This experiment requires the original GGUF
+and leaves the normal chat, LoRA settings and any existing cache alone.
+There is no NNAPI call or persistent weight conversion.
+
+- A uses the original graph. B uses the INT8 **Tutti** path on three FFN
+  down projections (layers 3, 18 and 36). C uses **Attivi** on those same
+  weights and skips only groups of four exact zeros after quantization.
+- A separate 16-token warm-up with a counting prompt learns the same
+  within-block ordering rule as the matrix test at T8 and T16. Packing
+  creates about 71.3 MiB of weights and scales for the three layers. The
+  temporary dense packing buffer is freed after each layer. All six timed
+  passes have these same allocations. No changes are made to the GGUF.
+- Run A1, B1, C1, C2, B2, A2. Start each pass with a fresh recurrent state
+  and KV cache. Use the same fixed arithmetic prompt as the CPU replay.
+  Keep prompt processing and T1 on the original path. From T2 to T32,
+  record each greedy choice and feed the A1 token at every step. This
+  allows matched inputs even after different choices. There are 31 decode
+  intervals and 93 modified projections per B or C run.
+- The summary compares sums of the two decode times per method and counts
+  pairwise wins within each half. Negative time changes mean faster.
+  The C / B comparison isolates skipping, B / A includes quantization
+  and layout. The full report includes total time, first token, long gaps,
+  process major faults, thermal status and available whole-phone energy
+  estimates per token. Total time, faults and energy include the prompt.
+  Calibration and packing are reported separately. Interruptions retain the
+  last completed pass. Two runs per method are exploratory. Matched decisions
+  on a single short sequence do not establish answer quality or battery life.
+
+The three other modes run the full CPU projections first.
 
 - **Breve** checks only the small graph on the accelerator.
-- **Solo CPU · gruppi attivi** (default) skips NNAPI entirely, including device enumeration.
+- **Solo CPU · gruppi attivi** skips NNAPI entirely, including device enumeration.
 - **Graduale** tests fully connected (FC) graphs in five steps. Use
   this after a successful short test. It replaces the former full-size
   accelerator option. CPU projections remain full size in each mode.
 
 Start unplugged with normal thermal status. Keep the app in the foreground. **Copia risultati**
-includes all details. This separate experiment uses the same fixed Think
-prompt as the layer test. It opens a temporary original-weight CPU engine
+includes all details. These three replay modes use the same fixed Think
+prompt as the layer test. Each opens a temporary original-weight CPU engine
 with five threads, 512 slots and no LoRA. One 32-token generation supplies
 all inputs. Replays never write to model weights or chat state.
 
@@ -231,7 +261,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.14 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.15 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -276,7 +306,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.14. It adds a short
+**Stile · Libera** is the initial chat setting in 0.15. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -672,11 +702,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.14. The packager checks the layer,
-full FFN and driver JNI symbols. Earlier native libraries are incompatible.
+Build a fresh native library for 0.15. The packager checks the layer,
+live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.14 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.15 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -717,7 +747,7 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest,StripeTest}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
@@ -725,6 +755,7 @@ python3 mobile/make-vocab.py "$MODEL/tokenizer.json" jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckConversation jni/vocab.bin
 java -cp jni it.kasumi.shinkei.CheckScene jni/vocab.bin
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAccelerator jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckStripe jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLayers jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLab jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAbility jni/vocab.bin free <think.gguf
@@ -770,7 +801,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.14 runtime stability must be measured on the device.
+0.15 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

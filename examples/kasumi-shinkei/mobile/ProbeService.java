@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 /** Private :probe process. No persisted URI, chat text or user settings. */
 public final class ProbeService extends Service {
     static final int RUN=1, STOP=2, PHASE=3, PART=4, DONE=5, FAILED=6;
-    static final int LAYERS=-1;
+    static final int LAYERS=-1, STRIPES=3;
     private static final AtomicBoolean active=new AtomicBoolean();
     private volatile boolean cancelled;
     private volatile Engine engine;
@@ -28,7 +28,7 @@ public final class ProbeService extends Service {
         Messenger target=msg.replyTo;
         int mode=msg.arg1;
         ParcelFileDescriptor file=msg.getData().getParcelable("file");
-        if (file==null || mode<LAYERS || mode>AcceleratorTest.GRADUAL || !active.compareAndSet(false,true)) {
+        if (file==null || mode<LAYERS || mode>STRIPES || !active.compareAndSet(false,true)) {
             if (file!=null) try { file.close(); } catch (Exception ignored) {}
             send(target,FAILED,"Servizio occupato o richiesta non valida","");
             return true;
@@ -61,9 +61,14 @@ public final class ProbeService extends Service {
             if (stop.getAsBoolean()) throw new IllegalStateException(error);
             try (Engine local=new Engine()) {
                 engine=local;
-                result=mode==LAYERS
-                        ? LayerTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this))
-                        : AcceleratorTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),mode,checkpoint);
+                if (mode==STRIPES) {
+                    result=StripeTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),
+                            ()->Device.thermalLevel(this),()->Device.headroom(this),checkpoint);
+                } else if (mode==LAYERS) {
+                    result=LayerTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this));
+                } else {
+                    result=AcceleratorTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),mode,checkpoint);
+                }
             }
         } catch (Exception | LinkageError | OutOfMemoryError problem) {
             result=null;

@@ -96,7 +96,7 @@ final class ProbeClient implements ServiceConnection {
         remote=null;
         if (!complete) {
             summary=value+"\nUltima fase · "+phase;
-            value="Shinkei Lab 0.14 · Rapporto parziale\n"+summary+"\n\n"+partial;
+            value="Shinkei Lab 0.15 · Rapporto parziale\n"+summary+"\n\n"+partial;
         }
         callback.accept(value,summary,complete);
     }
