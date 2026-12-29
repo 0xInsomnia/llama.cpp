@@ -28,7 +28,7 @@ public final class ProbeService extends Service {
         Messenger target=msg.replyTo;
         int mode=msg.arg1;
         ParcelFileDescriptor file=msg.getData().getParcelable("file");
-        if (file==null || mode<LAYERS || mode>AcceleratorTest.EXTENDED || !active.compareAndSet(false,true)) {
+        if (file==null || mode<LAYERS || mode>AcceleratorTest.GRADUAL || !active.compareAndSet(false,true)) {
             if (file!=null) try { file.close(); } catch (Exception ignored) {}
             send(target,FAILED,"Servizio occupato o richiesta non valida","");
             return true;

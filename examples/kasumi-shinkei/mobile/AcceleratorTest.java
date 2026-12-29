@@ -2,6 +2,8 @@ package it.kasumi.shinkei;
 
 import it.kasumi.shinkei.LayerTest.Battery;
 import java.util.Locale;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -15,7 +17,11 @@ final class AcceleratorTest {
 
     // Prefer actual counter deltas. Only integrate current when the entire
     // window has usable discharging samples without large sampling gaps.
-    static final class Meter {
+    static final class Meter implements AutoCloseable {
+        private Timer timer;
+        private boolean closed;
+        private long longestGap;
+        private int invalid;
         Battery first,middle,last;
         long time;
         int points=0;
@@ -28,7 +34,8 @@ final class AcceleratorTest {
             if (points==0) first=b;
             if (midpoint) middle=b;
             if (b==null) unplugged=false;
-            if (!valid(b)) usable=false;
+            if (!valid(b)) { invalid++; usable=false; }
+            if (points>0) longestGap=Math.max(longestGap,at-time);
             if (points>0 && usable) {
                 long dt=at-time;
                 if (dt<=0 || dt>3000000000L) usable=false;
@@ -36,11 +43,32 @@ final class AcceleratorTest {
             }
             last=b; time=at; points++;
         }
+        // Long prompt processing and page faults may leave seconds
+        // without any token callback. Keep sampling through those gaps.
+        synchronized void start(Supplier<Battery> source) {
+            if (timer!=null || closed) throw new IllegalStateException();
+            sample(source,false);
+            timer=new Timer("Shinkei-battery",true);
+            timer.schedule(new TimerTask() {
+                @Override public void run() { sample(source,false); }
+            },600L,600L);
+        }
+        synchronized void sample(Supplier<Battery> source,boolean midpoint) {
+            if (closed) return;
+            Battery b;
+            try { b=source.get(); } catch (RuntimeException unavailable) { b=null; }
+            add(System.nanoTime(),b,midpoint);
+        }
+        @Override public synchronized void close() {
+            closed=true;
+            if (timer!=null) timer.cancel();
+        }
         String report() {
             if (!unplugged) return "n.d. · stato di scarica non confermato";
             String counter=LayerTest.energy(first,middle,last);
             if (!counter.equals("n.d.")) return counter;
-            if (!usable || points<5 || !(mJ>0)) return "n.d. · letture insufficienti o discontinue";
+            if (!usable || points<5 || !(mJ>0)) return fmt(
+                "n.d. · %d letture, %d non valide · intervallo massimo %.2f s",points,invalid,longestGap/1e9);
             return fmt("circa %.0f mJ/token · stima da corrente e tensione, %d letture",mJ/32,points);
         }
     }
@@ -49,36 +77,56 @@ final class AcceleratorTest {
         if (stop.getAsBoolean()) throw new IllegalStateException("Interrotto per pausa, temperatura o memoria");
     }
 
-    static final int SHORT=0,CPU=1,EXTENDED=2;
+    static final int SHORT=0,CPU=1,GRADUAL=2;
+    private static final int[][] SIZES={{128,256},{256,512},{512,1024},{512,2048},{512,4096}};
+    private static final String[] NAMES={"FC INT8","FC UINT8","Conv 1×1 INT8","Conv 1×1 UINT8"};
+
     private static String probe(Engine engine,BooleanSupplier stop,Consumer<String> progress,StringBuilder out,
                                 int mode,Consumer<String> checkpoint) {
-        String[] names={"FC INT8","FC UINT8","Conv 1×1 INT8","Conv 1×1 UINT8"};
-        boolean[] verified=new boolean[names.length];
-        int small=0,large=0;
-        for (boolean full:new boolean[]{false,true}) {
-            if (full && (mode!=EXTENDED || small==0)) break;
-            String shape=full ? "2.560 × 9.728" : "128 × 256";
+        final boolean gradual=mode==GRADUAL;
+        boolean[] single={true,true,true,true},group={true,true};
+        int small=0,passed=0,tried=0;
+        String[] last={"—","—","—","—"};
+        if (gradual) out.append("\nGraduale · solo FC · massimo 2 MiB di pesi per grafo.")
+                .append("\nOgni chiamata usa 1 o 4 vettori. Tempo enn/CPU sotto 1 indica enn più veloce sul campione.");
+        for (int[] size:SIZES) {
+            if (gradual && !single[0] && !single[1]) break;
+            String shape=fmt("%,d × %,d",size[0],size[1]);
             out.append("\n\nenn · ").append(shape);
-            for (int i=0;i<names.length;i++) {
-                if (full && !verified[i]) continue;
-                check(stop);
-                progress.accept("enn · "+shape+" · "+names[i]);
-                String result=engine.accelerator(i,full);
-                check(stop);
-                out.append("\n").append(names[i]).append(" · ").append(result);
-                checkpoint.accept(out.toString());
-                if (result.startsWith("N/D")) return result;
-                if (result.startsWith("OK ")) {
-                    if (full) large++;
-                    else { small++; verified[i]=true; }
+            for (int i=0;i<(gradual ? 2 : 4);i++) {
+                if (!single[i]) continue;
+                for (int n=0;n<(gradual ? 2 : 1);n++) {
+                    if (n==1 && !group[i]) continue;
+                    int batch=n==0 ? 1 : 4;
+                    String label=NAMES[i]+(gradual ? " · "+batch+(n==0 ? " vettore" : " vettori") : "");
+                    check(stop);
+                    progress.accept("enn · "+shape+" · "+label);
+                    String result=engine.accelerator(i,size[0],size[1],batch);
+                    tried++;
+                    out.append("\n").append(label).append(" · ").append(result);
+                    checkpoint.accept(out.toString());
+                    check(stop);
+                    if (result.startsWith("N/D")) return result;
+                    if (result.startsWith("ERRORE") &&
+                            (gradual || result.matches("(?s).*codice NNAPI (10|11|12|13|14)")))
+                        return "Prove enn sospese · "+shape+" · "+label+" · "+result;
+                    if (result.startsWith("OK ")) {
+                        if (size[0]==128 && n==0) small++;
+                        passed++;
+                        if (gradual) last[i*2+n]=shape;
+                    } else if (n==0) {
+                        // Require a passing single-vector call at every preceding size.
+                        single[i]=false;
+                        break;
+                    } else group[i]=false;
                 }
-                if (result.matches("(?s)ERRORE .*codice NNAPI (10|11|12|13|14)"))
-                    return "Prove enn sospese · "+result;
             }
+            if (!gradual) break;
         }
-        if (small==0) return "Nessuna prova enn validata. Matrici grandi escluse.";
-        String label="enn · campione piccolo · "+small+"/4 validati";
-        return label+(mode==EXTENDED ? "\nMatrice intera · "+large+"/"+small+" validati" : "\nMatrice intera enn esclusa in modalità breve");
+        if (!gradual) return "enn · campione piccolo · "+small+"/4 validati";
+        return "Graduale · "+passed+"/"+tried+" prove validate"+
+                "\nDimensione massima valida · 1 / 4 vettori"+
+                "\nINT8 · "+last[0]+" / "+last[1]+"\nUINT8 · "+last[2]+" / "+last[3];
     }
 
     static LayerTest.Result run(Engine engine,int fd,Bpe bpe,BooleanSupplier stop,
@@ -86,7 +134,7 @@ final class AcceleratorTest {
                                 Consumer<String> checkpoint) {
         try {
             check(stop);
-            if (mode<SHORT || mode>EXTENDED) throw new IllegalArgumentException("Modalità non valida");
+            if (mode<SHORT || mode>GRADUAL) throw new IllegalArgumentException("Modalità non valida");
             int[] prompt=bpe.prompt("quanto fa 4+4",false);
             progress.accept("Apertura · CPU a 5 thread");
             engine.open(fd,5,false,512,true);
@@ -99,21 +147,21 @@ final class AcceleratorTest {
             progress.accept("Raccolta · 0/32");
             Meter meter=new Meter();
             int[] count={0};
-            long start=System.nanoTime();
-            meter.add(start,battery.get(),false);
-            engine.trial(prompt,32,true,(id,pos)->{
-                if (id>=0 && ++count[0]%4==0) progress.accept("Raccolta · "+count[0]+"/32");
-                long now=System.nanoTime();
-                boolean mid=id>=0 && count[0]==16;
-                if (count[0]<32 && (mid || now-meter.time>=400000000L))
-                    meter.add(now,battery.get(),mid);
-                return !stop.getAsBoolean();
-            });
-            long end=System.nanoTime();
-            meter.add(end,battery.get(),false);
+            long start,end;
+            try (Meter active=meter) {
+                active.start(battery);
+                start=System.nanoTime();
+                engine.trial(prompt,32,true,(id,pos)->{
+                    if (id>=0 && ++count[0]%4==0) progress.accept("Raccolta · "+count[0]+"/32");
+                    if (id>=0 && count[0]==16) active.sample(battery,true);
+                    return !stop.getAsBoolean();
+                });
+                end=System.nanoTime();
+                active.sample(battery,false);
+            }
             check(stop);
             if (count[0]!=32) throw new IllegalStateException("Mancano campioni");
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.13.1 · Test enn · INT8 e impulsi\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.13.2 · Test enn · INT8 e impulsi\n")
                 .append(fmt("CPU · 5 thread · A originale · LoRA spento · 32 token in %.2f s\n",(end-start)/1e9))
                 .append("Energia telefono · ").append(meter.report())
                 .append("\nSolo generazione CPU con prompt e raccolta. Prove successive escluse.");
@@ -150,14 +198,14 @@ final class AcceleratorTest {
                 progress.accept("Elenco dispositivi NNAPI");
                 report.append("\n\nNNAPI · ").append(Engine.devices())
                     .append("\nSolo enn · livello 18 · T8, T16, T24, T32 · una scala per tensore")
-                    .append("\nMediane di 12 esecuzioni. Delta massimo ammesso di 1 codice rispetto alla CPU.")
+                    .append("\nMediane di 12 chiamate per configurazione. Delta massimo ammesso di 1 codice rispetto alla CPU.")
                     .append("\nConfronta enn con la riga CPU sugli stessi dati. Le misure a blocchi usano scale e campioni diversi.");
                 checkpoint.accept(report.toString());
                 status=probe(engine,stop,progress,report,mode,checkpoint);
             }
             report.append("\n").append(status);
             checkpoint.accept(report.toString());
-            summary.insert(0,"Test isolato · 0.13.1\n"+status+"\n\n");
+            summary.insert(0,"Test isolato · 0.13.2\n"+status+"\n\n");
             summary.append("\n\nEnergia telefono · ").append(meter.report());
             return new LayerTest.Result(summary.toString(),report.toString());
         } finally { engine.close(); }

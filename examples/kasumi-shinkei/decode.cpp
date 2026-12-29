@@ -725,14 +725,13 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_it_kasumi_shinkei_Engine_fullFFN(
         return nullptr;
     }
 }
-extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_ennTrial(
-        JNIEnv * env,jclass,jlong ptr,jint variant,jboolean full) {
+extern "C" JNIEXPORT jstring JNICALL Java_it_kasumi_shinkei_Engine_ennBounded(
+        JNIEnv * env,jclass,jlong ptr,jint variant,jint rows,jint cols,jint batch) {
     try {
         if (!ptr) throw std::runtime_error("Campioni non disponibili");
         auto & d=*reinterpret_cast<replay_data *>(ptr);
         d.pool.reset();
-        if (variant<0 || variant>3) throw std::runtime_error("Formato di prova non valido");
-        auto text=lab::driver_trial(d.get(17),variant,full,d.interrupted);
+        auto text=lab::driver_trial(d.get(17),variant,rows,cols,batch,d.interrupted);
         return env->NewStringUTF(text.c_str());
     } catch (const std::exception & e) {
         fail(env,e.what());

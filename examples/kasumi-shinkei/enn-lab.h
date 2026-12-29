@@ -49,8 +49,8 @@ struct driver_fixture {
         }
     }
 
-    driver_fixture(const layer_probe::record & r,bool full,bool u8,const std::atomic<bool> & stop)
-        : cols(full ? intermediate : 256),rows(full ? width : 128),zero(u8 ? 128 : 0),
+    driver_fixture(const layer_probe::record & r,int nr,int nc,bool u8,const std::atomic<bool> & stop)
+        : cols(nc),rows(nr),zero(u8 ? 128 : 0),
           weights(size_t(rows)*cols),inputs(samples*cols),expected(samples*rows),q6(samples*rows) {
         const auto * type=ggml_get_type_traits_cpu(r.weight->type);
         auto unpack=ggml_get_type_traits(r.weight->type)->to_float;
@@ -61,7 +61,7 @@ struct driver_fixture {
         auto row=[&](int i) {
             return static_cast<const uint8_t *>(r.weight->data)+i*r.weight->nb[1];
         };
-        // Re-read rows to bound temporary memory even for 24.9M weights.
+        // Read only the requested prefix of each row. No full-size NNAPI buffer.
         std::vector<float> fp(cols);
         float px=0,pw=0;
         for (const auto & x:r.xs)
@@ -179,8 +179,8 @@ inline std::string nn_ms(double v) {
     return buf;
 }
 
-inline std::string enn_run(const layer_probe::record & rec,int variant,bool full,
-                           const std::atomic<bool> & stop) {
+inline std::string enn_run(const layer_probe::record & rec,int variant,int rows,int cols,
+                           int batch,const std::atomic<bool> & stop) {
     nn_api nn;
     if (!nn.ready()) return "N/D · API di selezione dispositivo assente";
     uint32_t count=0;
@@ -200,16 +200,17 @@ inline std::string enn_run(const layer_probe::record & rec,int variant,bool full
     auto guard=[&](){ if (stop.load()) throw std::runtime_error("Interrotto"); };
     guard();
     const auto prepare=timer::now();
-    driver_fixture f(rec,full,u8,stop);
+    driver_fixture f(rec,rows,cols,u8,stop);
     std::vector<int32_t> bias(f.rows,0);
-    std::vector<uint8_t> out(f.rows);
+    const int outputs=batch*f.rows;
+    std::vector<uint8_t> out(outputs);
     const auto start=timer::now();
     ANeuralNetworksModel * m=nullptr;
     nn_check(nn.Model_create(&m),"creazione");
     std::unique_ptr<ANeuralNetworksModel,decltype(nn.Model_free)> model(m,nn.Model_free);
     const int q=u8 ? ANEURALNETWORKS_TENSOR_QUANT8_ASYMM : ANEURALNETWORKS_TENSOR_QUANT8_ASYMM_SIGNED;
     uint32_t n=uint32_t(f.cols),r=uint32_t(f.rows);
-    uint32_t in[]={1,1,1,n},w[]={r,1,1,n},y[]={1,1,1,r},fc[]={r,n};
+    uint32_t in[]={1,1,uint32_t(batch),n},w[]={r,1,1,n},y[]={1,1,uint32_t(batch),r},fc[]={r,n};
     auto add=[&](int code,uint32_t rank,const uint32_t * dims,float scale,int zero) {
         const ANeuralNetworksOperandType op{code,rank,dims,scale,zero};
         nn_check(nn.Model_addOperand(m,&op),"tipo tensore");
@@ -242,18 +243,20 @@ inline std::string enn_run(const layer_probe::record & rec,int variant,bool full
     nn_check(nn.Compilation_finish(c),"compilazione enn");
     const double setup=std::chrono::duration<double,std::milli>(timer::now()-start).count();
     std::vector<double> wall,hw,drv,cpu;
-    std::vector<uint8_t> cpu_out(f.rows);
+    std::vector<uint8_t> cpu_out(outputs);
     double error=0,warm=0;
     int max_diff=0;
     for (int step=-1;step<3*samples;step++) {
         guard();
-        int s=step<0 ? 0 : (step+1)%samples;
+        // A single projection rotates across the four captures. A batch
+        // uses each capture once, in chronological order, in one call.
+        int s=step<0 || batch==samples ? 0 : (step+1)%samples;
         auto run_cpu=[&]() {
             auto begin=timer::now();
-            f.cpu(s,cpu_out.data());
+            for (int j=0;j<batch;j++) f.cpu(s+j,cpu_out.data()+j*f.rows);
             double dt=std::chrono::duration<double,std::milli>(timer::now()-begin).count();
             if (step>=0) cpu.push_back(dt);
-            for (int i=0;i<f.rows;i++)
+            for (int i=0;i<outputs;i++)
                 if (f.value(cpu_out[i])!=f.expected[s*f.rows+i])
                     throw std::runtime_error("Prodotto CPU INT8 non valido");
         };
@@ -267,7 +270,7 @@ inline std::string enn_run(const layer_probe::record & rec,int variant,bool full
         if (nn.Execution_setTimeout && level>=30) nn.Execution_setTimeout(e,2000000000ULL);
         bool timing=nn.Execution_getDuration && nn.Execution_setMeasureTiming &&
                     nn.Execution_setMeasureTiming(e,true)==ANEURALNETWORKS_NO_ERROR;
-        nn_check(nn.Execution_setInput(e,0,nullptr,f.inputs.data()+s*f.cols,f.cols),"ingresso");
+        nn_check(nn.Execution_setInput(e,0,nullptr,f.inputs.data()+s*f.cols,batch*f.cols),"ingresso");
         nn_check(nn.Execution_setOutput(e,0,nullptr,out.data(),out.size()),"uscita");
         nn_check(nn.Execution_compute(e),"esecuzione enn");
         double elapsed=std::chrono::duration<double,std::milli>(timer::now()-t).count();
@@ -280,7 +283,7 @@ inline std::string enn_run(const layer_probe::record & rec,int variant,bool full
                     (k==ANEURALNETWORKS_DURATION_ON_HARDWARE ? hw : drv).push_back(ns/1e6);
             }
         }
-        for (int i=0;i<f.rows;i++) {
+        for (int i=0;i<outputs;i++) {
             int v=f.value(out[i]);
             max_diff=std::max(max_diff,std::abs(v-f.expected[s*f.rows+i]));
             if (step>=0) {
@@ -294,24 +297,38 @@ inline std::string enn_run(const layer_probe::record & rec,int variant,bool full
     }
     guard();
     char detail[160];
-    std::snprintf(detail,sizeof detail," · delta max %d · L2 da Q6_K %.3f%%",max_diff,100*std::sqrt(error/(3*f.norm)));
-    return "OK · "+nn_ms(nn_median(wall))+" · HW "+(hw.size()==wall.size() ? nn_ms(nn_median(hw)) : "n.d.")+
+    std::snprintf(detail,sizeof detail," · delta max %d · L2 da Q6_K %.3f%%",max_diff,100*std::sqrt(error/(3*batch*f.norm)));
+    const double duration=nn_median(wall),reference=nn_median(cpu);
+    if (!(duration>0 && reference>0)) return "SCARTATO · tempo non misurabile";
+    char speed[200];
+    std::snprintf(speed,sizeof speed," · per vettore enn %.2f µs / CPU %.2f µs · tempo enn/CPU %.3f×",
+                  duration*1000/batch,reference*1000/batch,duration/reference);
+    return "OK · "+nn_ms(duration)+" · HW "+(hw.size()==wall.size() ? nn_ms(nn_median(hw)) : "n.d.")+
         " · driver "+(drv.size()==wall.size() ? nn_ms(nn_median(drv)) : "n.d.")+detail+
-        "\nCPU 1 thread, stessi dati "+nn_ms(nn_median(cpu))+
+        "\nCPU 1 thread, stessi dati "+nn_ms(reference)+speed+
         "\nPreparazione CPU "+nn_ms(std::chrono::duration<double,std::milli>(start-prepare).count())+
         " · compilazione "+nn_ms(setup)+" · avvio "+nn_ms(warm);
 }
 #endif
 
-inline std::string driver_trial(const layer_probe::record & rec,int variant,bool full,
-                                const std::atomic<bool> & stop) {
+inline std::string driver_trial(const layer_probe::record & rec,int variant,int rows,int cols,
+                                int batch,const std::atomic<bool> & stop) {
+    // Limit dimensions independently of the Java caller. All prefixes end
+    // on a Q6_K block boundary. The former 2560 x 9728 graph is disallowed.
+    static_assert(samples==4 && width>=512 && intermediate>=4096);
+    const bool tiny=rows==128 && cols==256;
+    const bool supported=tiny || (rows==256 && cols==512) ||
+        (rows==512 && (cols==1024 || cols==2048 || cols==4096));
+    if (!supported || variant<0 || variant>3 || (batch!=1 && batch!=samples) ||
+        (variant>=2 && (!tiny || batch!=1)))
+        throw std::runtime_error("Dimensioni o formato enn non ammessi");
 #if defined(__ANDROID__) || defined(SHINKEI_NN_TEST)
-    try { return enn_run(rec,variant,full,stop); }
+    try { return enn_run(rec,variant,rows,cols,batch,stop); }
     catch (const nn_error & e) {
         return std::string("ERRORE · ")+e.phase+" · codice NNAPI "+std::to_string(e.rc);
     }
 #else
-    (void)rec; (void)variant; (void)full; (void)stop;
+    (void)rec; (void)stop;
     return "N/D · NNAPI assente su questo sistema";
 #endif
 }
