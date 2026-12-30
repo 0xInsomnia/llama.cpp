@@ -13,6 +13,20 @@ import java.util.Locale;
 final class Device {
     private static final String[] LEVELS={"normale","lieve","moderato","alto","critico","emergenza","arresto"};
 
+    static PressureGuard protection(Context context) {
+        return new PressureGuard(()->headroom(context),()->thermalLevel(context));
+    }
+
+    static String hardware(Context context) {
+        String chip=Build.VERSION.SDK_INT>=31 ? Build.SOC_MODEL : Build.HARDWARE;
+        String label=Build.MODEL+" · "+chip;
+        try {
+            ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
+            context.getSystemService(ActivityManager.class).getMemoryInfo(info);
+            return label+" · RAM Android "+info.totalMem/1048576+" MiB";
+        } catch (RuntimeException ignored) { return label; }
+    }
+
     static String sample(Context context) {
         String battery="n.d.", thermal="n.d.", mem="n.d.";
         try {

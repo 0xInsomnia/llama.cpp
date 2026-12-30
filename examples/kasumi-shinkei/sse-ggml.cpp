@@ -20,7 +20,12 @@ result build_step(ggml_context * ctx, const inputs & in) {
     require_shape(in.g, H, 2);
     require_shape(in.beta, H, 2);
     require_shape(in.logits, 4);
-    require_shape(in.state, D, D, H, 5);
+    // A compact persistent bank is promoted by get_rows before the GDN.
+    // set_rows rounds only the three banks actually updated by this token.
+    GGML_ASSERT(in.state && ggml_is_contiguous(in.state));
+    GGML_ASSERT(in.state->type == GGML_TYPE_F32 || in.state->type == GGML_TYPE_F16);
+    GGML_ASSERT(in.state->ne[0] == D && in.state->ne[1] == D &&
+                in.state->ne[2] == H && in.state->ne[3] == 5);
 
     // The router is shared by all heads. Keep the original four-way softmax
     // probabilities: there is no second softmax after selecting two banks.

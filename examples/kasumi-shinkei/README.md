@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.18 · Shinkei Lab
+## Android 0.19 · Shinkei Lab
 
-Version code 21 supports two installation paths. Use
+Version code 22 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.17.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.18.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -28,37 +28,56 @@ outside Git.
 
 ### Memoria · GGUF
 
-Version 0.18 restores the 0.17 storage comparison from the distributed APK
-and adds a local decision, a short copyable summary and the latest completed
-summary in the memory menu. No user text or generated token IDs are saved.
-A new mirror validates the document during the copy, syncs and verifies the
-temporary file, then publishes it atomically. An existing mirror is checked
-before use. The private file and chat selection are compatible with 0.17.
-The original is never removed. Selecting another document resets the source.
+The Android header shows the local model, SoC string (hardware ID on older
+systems) and memory visible to Android. It does not infer a CPU mask from the
+device name. Fixed five-thread CPU operation remains available.
 
-**Confronta** needs about 4 GiB free when creating the 3.45 GiB mirror.
-**Solo documento** runs two passes without creating a copy. Both modes
-leave the chat source unchanged. The optional switch affects chat alone.
-Open and warm-up times are reported separately. D1 P1 P2 D2 alternates
-the order of the two matched pairs. The OS page cache is not cleared.
-A recommendation needs identical IDs, a stable thermal level of 0 or 1,
-at least 10% lower elapsed time with prompt and in T2–T16 in each pair,
-and no increase in cumulative intervals of at least 450 ms in either pair.
-This heuristic is not a significance test. It does not measure energy or
-predict the cost of the initial copy. Fault counts are process-wide.
+**Chat · Riduci RAM di 130 MiB** opts in to FP16 storage for the recurrent
+banks of the 26 hybrid layers in CPU chat with original weights. GGML
+promotes selected rows to FP32 for the update and rounds them on writeback.
+The file, vocabulary, attention KV cache and context limits stay unchanged.
+Each layer saves 128 × 128 × 32 × 5 × 2 bytes. At 512 slots the x86 host
+persistent buffer changed from 341,880,000 to 205,565,120 bytes. This is
+a measured allocation difference, not total process RSS or a speed claim.
+FP32 remains the default. The FP16 preference persists locally and pauses
+for benchmarks, Vulkan and INT8. Switching modes discards the old compute
+state while preserving the conversation.
 
-Host checks after the JNI build below:
+**Crea copia privata senza benchmark** creates the optional verified copy
+with about 4 GiB free. It never writes to the original. Existing mirrors,
+the chat source choice and the last completed summary from 0.18 remain
+readable. The automatic storage comparison is retired on Android. Its
+paired test remains available to developers on the host.
+
+Before an engine open, the Android worker checks for at least 768 MiB
+above the system low-memory threshold when the estimate is available.
+During decoding it checks at callback boundaries with a 750 ms polling
+interval, pausing below 384 MiB or at thermal status 2 or higher. Following
+the first generated token, it also stops on two consecutive gaps of at
+least 1.2 s with at least 8,192 major faults each, or one gap of at least
+3 s with at least 16,384 major faults. These are experimental cutoffs.
+Process fault counts are not specific to a file. Missing readings are not
+interpreted as zero available memory. A running native kernel cannot be
+interrupted by these checks until it returns to Java. The main activity
+releases the engine and saves only the pause reason, never a partial
+conversation turn. No automatic retries.
+
+Host checks after the JNI build below
 
 ```sh
 java -cp jni it.kasumi.shinkei.CheckStorage
-# Optional full comparison on two byte-identical copies. Descriptors 0 and 3.
-java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckStorage jni/vocab.bin <think.gguf 3<mirror.gguf
-python3 mobile/tests/check_lab_update.py previous.apk candidate.apk --same-engine
+java -cp jni it.kasumi.shinkei.CheckPressure
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckPressure jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckCompact jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckCompact jni/vocab.bin reverse <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckCompactChat jni/vocab.bin "$SHINKEI_LORA_FILE" <think.gguf
+python3 mobile/tests/check_lab_update.py previous.apk candidate.apk
 ```
 
-The x86 host comparison exercises the decoder, file descriptors, equality
-check and report. It injects thermal and memory readings. Android document
-access, app lifecycle, RAM pressure and speed need a device run.
+The six short greedy samples compare exact token sequences and do not
+establish accuracy or phone performance. CheckPressure injects synthetic
+signals, including a low-memory pause during JNI execution. No hardware
+shutdown is simulated.
 
 ### Test impulsi · CPU / enn
 
@@ -330,7 +349,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.18 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.19 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -375,7 +394,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.18. It adds a short
+**Stile · Libera** is the initial chat setting in 0.19. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -771,11 +790,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.18. The packager checks the layer,
+Build a fresh native library for 0.19. The packager checks the layer,
 paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.18 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.19 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -816,7 +835,7 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest,StripeTest,PairedTest,StorageTest,ModelCopy}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest,StripeTest,PairedTest,StorageTest,ModelCopy,PressureGuard}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
@@ -871,7 +890,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.18 runtime stability must be measured on the device.
+0.19 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

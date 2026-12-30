@@ -13,13 +13,16 @@ final class Engine implements AutoCloseable {
         boolean onStep(int token, int position);
     }
     private static native long create(int fd, int threads, boolean vulkan, int capacity, boolean inspect);
+    private static native long createCompact(int fd,int threads,int capacity);
+    private boolean compact;
+    boolean compact() { return compact; }
     private static native double[] layerProbe(long ptr,int layer);
     static native String devices();
     private static native double[] stripedFFN(long ptr,int layer);
     private static native long[] pairedFFN(long ptr,int layer);
     long[] pairLayer(int layer) { return pairedFFN(replay,layer); }
     int capturePairs(int[] prompt,Listener listener) {
-        return decode(handle,prompt,32,false,true,4,null,listener,0);
+        return guarded(handle,prompt,32,false,true,4,null,listener,0);
     }
     private static native String ennBounded(long ptr,int variant,int rows,int cols,int batch);
     private static native long saveReplay(long ptr);
@@ -54,14 +57,26 @@ final class Engine implements AutoCloseable {
     private static native void destroy(long ptr);
     private static native void setAdapter(long ptr,byte[] verified);
     private static native int decode(long ptr, int[] prompt, int limit, boolean reuse, boolean collect, int profile, int[] baseline, Listener listener,float strength);
+    private PressureGuard guard;
+    void protect(PressureGuard policy) { guard=policy; }
+    private int guarded(long ptr,int[] prompt,int limit,boolean reuse,boolean collect,int profile,
+                        int[] baseline,Listener listener,float strength) {
+        if (guard==null) return decode(ptr,prompt,limit,reuse,collect,profile,baseline,listener,strength);
+        guard.begin(System.nanoTime());
+        int skipped=decode(ptr,prompt,limit,reuse,collect,profile,baseline,(id,pos)->
+                guard.step(id,System.nanoTime(),this) && listener.onStep(id,pos),strength);
+        // Throw only after JNI has cleared the interrupted prefix.
+        guard.finish();
+        return skipped;
+    }
     private static native long[] stripeInfo(long ptr,boolean pack);
     long[] stripes(boolean pack) { return stripeInfo(handle,pack); }
     int calibrate(int[] prompt,Listener listener) {
-        return decode(handle,prompt,16,false,true,0,null,listener,0);
+        return guarded(handle,prompt,16,false,true,0,null,listener,0);
     }
     int stripePass(int[] prompt,int mode,int[] baseline,Listener listener) {
         if (mode<0 || mode>2) throw new IllegalArgumentException();
-        return decode(handle,prompt,32,false,false,mode==0 ? 0 : mode+1,baseline,listener,0);
+        return guarded(handle,prompt,32,false,false,mode==0 ? 0 : mode+1,baseline,listener,0);
     }
 
     private int threads,capacity;
@@ -82,7 +97,7 @@ final class Engine implements AutoCloseable {
         if (strength==0) return run(prompt,limit,reuse,listener);
         if (strength<0 || strength>100) throw new IllegalArgumentException("Intensità LoRA non valida");
         if (!adapterReady || gpu || cached) throw new IllegalStateException("LoRA IT non disponibile");
-        return decode(handle,prompt,limit,reuse,false,0,null,listener,strength/100f);
+        return guarded(handle,prompt,limit,reuse,false,0,null,listener,strength/100f);
     }
 
     // Include all previous turn IDs and the entire requested output budget.
@@ -117,9 +132,15 @@ final class Engine implements AutoCloseable {
     void open(int fd,int count,boolean vk) { open(fd,count,vk,1536); }
     void open(int fd,int count,boolean vk,int slots) { open(fd,count,vk,slots,false); }
     void open(int fd,int count,boolean vk,int slots,boolean inspect) {
+        open(fd,count,vk,slots,inspect,false);
+    }
+    void open(int fd,int count,boolean vk,int slots,boolean inspect,boolean small) {
+        if (small && (vk || inspect)) throw new IllegalArgumentException("Stato ridotto solo su CPU");
         if (slots!=512 && slots!=1024 && slots!=1536) throw new IllegalArgumentException();
         close();
-        long next=create(fd,count,vk,slots,inspect);
+        if (guard!=null) guard.beforeOpen();
+        long next=small ? createCompact(fd,count,slots) : create(fd,count,vk,slots,inspect);
+        compact=small;
         capacity=slots;
         synchronized(this) { handle=next; }
         gpu=vk;
@@ -142,12 +163,12 @@ final class Engine implements AutoCloseable {
     int trial(int[] prompt,int limit,boolean capture,Listener listener) {
         if (limit!=32 && limit!=128) throw new IllegalArgumentException();
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,limit,false,capture,0,null,listener,0);
+        return guarded(handle,prompt,limit,false,capture,0,null,listener,0);
     }
     long packMixed() { return mixedWeights(handle,true); }
     void releaseMixed() { if (handle!=0) mixedWeights(handle,false); }
     int compare(int[] prompt,boolean mixed,int[] baseline,Listener listener) {
-        return decode(handle,prompt,32,false,false,mixed ? 1 : 0,baseline,listener,0);
+        return guarded(handle,prompt,32,false,false,mixed ? 1 : 0,baseline,listener,0);
     }
 
     // Warm both graphs and the output projection without retaining a
@@ -158,11 +179,11 @@ final class Engine implements AutoCloseable {
 
     int run(int[] prompt, int limit, boolean reuse, Listener listener) {
         if (handle==0) throw new IllegalStateException("Motore non disponibile");
-        return decode(handle,prompt,limit,reuse,false,0,null,listener,0);
+        return guarded(handle,prompt,limit,reuse,false,0,null,listener,0);
     }
 
     @Override public void close() {
-        cached=headOnly=adapterReady=false;
+        compact=cached=headOnly=adapterReady=false;
         long old,saved;
         synchronized(this) { old=handle; handle=0; saved=replay; replay=0; }
         if (old!=0) destroy(old);

@@ -211,7 +211,7 @@ struct engine {
     std::vector<uint8_t> work;
     std::vector<int> processed;
 
-    engine(int fd, int threads, int context, bool vulkan=false, bool inspect=false) : capacity(context), model(fd), maximum(threads), requested(threads) {
+    engine(int fd, int threads, int context, bool vulkan=false, bool inspect=false, bool compact=false) : capacity(context), model(fd), maximum(threads), requested(threads) {
         if (context < 1 || context > 4096 || threads < 1 || threads > 32) {
             throw std::runtime_error("Invalid context or thread count");
         }
@@ -241,7 +241,7 @@ struct engine {
             if (full) {
                 x = build_dense(ctx, x, caches.back(), weights::lookup, &model);
             } else {
-                auto * state = ggml_new_tensor_4d(p, GGML_TYPE_F32, dim, dim, heads, 5);
+                auto * state = ggml_new_tensor_4d(p, compact ? GGML_TYPE_F16 : GGML_TYPE_F32, dim, dim, heads, 5);
                 states.push_back(state);
                 auto block = build_hybrid(ctx, x, state, caches.back(), weights::lookup, &model);
                 // Place writeback next to the layer so the allocator can reuse
@@ -579,6 +579,17 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
         return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan, inspect));
     } catch (const std::exception & e) {
         fail(env, e.what());
+        return 0;
+    }
+}
+
+// A separate entry keeps older builds from silently ignoring the storage mode.
+extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_createCompact(
+        JNIEnv * env, jclass, jint fd, jint threads, jint capacity) {
+    try {
+        return reinterpret_cast<jlong>(new engine(fd,threads,capacity,false,false,true));
+    } catch (const std::exception & e) {
+        fail(env,e.what());
         return 0;
     }
 }

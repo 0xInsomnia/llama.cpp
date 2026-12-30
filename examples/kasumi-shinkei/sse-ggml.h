@@ -13,7 +13,7 @@ struct inputs {
     ggml_tensor * g;       // [32,2], log decay
     ggml_tensor * beta;    // [32,2], already sigmoid
     ggml_tensor * logits;  // [4]
-    ggml_tensor * state;   // [128,128,32,5], K contiguous, shared bank first
+    ggml_tensor * state;   // [128,128,32,5], FP32 or compact FP16, shared bank first
 };
 
 struct result {
