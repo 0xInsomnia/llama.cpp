@@ -152,7 +152,7 @@ final class StripeTest {
             progress.accept("Preparazione INT8 · livelli 3, 18 e 36");
             long[] info=engine.stripes(true);
             double setup=(System.nanoTime()-start)/1e9;
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · Generazione A/B/C · CPU 5 thread\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.18 · Generazione A/B/C · CPU 5 thread\n")
                 .append("A · Originale Q6_K sulle tre proiezioni FFN\nB · INT8 Tutti\nC · INT8 Attivi\n")
                 .append("Livelli 3, 18 e 36 · cache 512 · LoRA ed enn spenti\n")
                 .append("Stessi ingressi di A1. Prompt e T1 originali. Modifiche solo a T2–T32.\n")

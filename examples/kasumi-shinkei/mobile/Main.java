@@ -122,7 +122,7 @@ public final class Main extends Activity {
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
         if (!Engine.available) {
-            TextView problem=label("Shinkei Lab 0.16\nLibreria ARM64 non caricata. Il GGUF resta invariato.",17,PAPER);
+            TextView problem=label("Shinkei Lab 0.18\nLibreria ARM64 non caricata. Il GGUF resta invariato.",17,PAPER);
             problem.setPadding(dp(20),dp(64),dp(20),dp(20));
             problem.setBackgroundColor(DARK);
             setContentView(problem);
@@ -137,6 +137,7 @@ public final class Main extends Activity {
         readLoraSettings();
         String saved=prefs.getString("model",null);
         if (saved!=null) model=Uri.parse(saved);
+        privateChat=model!=null && prefs.getBoolean(PRIVATE,false) && ModelCopy.target(getNoBackupFilesDir()).isFile();
         if (bundle!=null) pendingParts=bundle.getParcelableArrayList("pendingParts");
         threads=prefs.getInt("profile04",5);
 
@@ -162,13 +163,16 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.16   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.18   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
         select=button("Importa modello");
         add(feed,select,14);
         export=button("Esporta GGUF");
         export.setOnClickListener(v->saveAs(EXPORT));
         add(feed,export,8);
         storage=label("",13,MUTED); add(feed,storage,6);
+        memory=button("Memoria · GGUF");
+        memory.setOnClickListener(v->memoryMenu());
+        add(feed,memory,8);
         meters=label("",13,GREEN);
         add(feed,meters,10);
         LinearLayout tests=box(LinearLayout.HORIZONTAL);
@@ -184,7 +188,7 @@ public final class Main extends Activity {
             int[] profiles={ProbeService.PAIRED,ProbeService.STRIPES,AcceleratorTest.CPU,
                     AcceleratorTest.SHORT,AcceleratorTest.GRADUAL};
             int[] choice={0};
-            new AlertDialog.Builder(this).setTitle("Test isolato · 0.16")
+            new AlertDialog.Builder(this).setTitle("Test isolato · 0.18")
                 .setSingleChoiceItems(options,choice[0],(dialog,index)->choice[0]=index)
                 .setNegativeButton("Annulla",null)
                 .setPositiveButton("Avvia",(dialog,which)->launchLayers(profiles[choice[0]])).show();
@@ -340,7 +344,7 @@ public final class Main extends Activity {
             TextView output=label("",14,PAPER),note=label("",13,MUTED);
             output.setTextIsSelectable(true);
             add(feed,output,14); add(feed,note,6);
-            showReport(output,note,"Shinkei Lab 0.16 · Prova precedente interrotta\n"+previous,
+            showReport(output,note,"Shinkei Lab 0.18 · Prova precedente interrotta\n"+previous,
                     "Risultati recuperati. Nessun riavvio automatico.");
             prefs.edit().remove(ProbeClient.PENDING).apply();
         }
@@ -537,13 +541,16 @@ public final class Main extends Activity {
         idle();
     }
     private void busy() {
-        stopped=false; running=true;
+        stopped=false; running=true; memory.setEnabled(false);
         for (View v:new View[]{style,ability,lora,weights,placement,accelerator,export,select,clear,cores,bench,layers,enn,direct,reason,prompt}) v.setEnabled(false);
         send.setText("Stop"); send.setEnabled(true); send.setAlpha(1);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void idle() {
         running=false;
+        memory.setText(privateChat ? "Memoria · Copia privata attiva" : "Memoria · GGUF");
+        memory.setEnabled(model!=null || prefs.contains(LAST) || ModelCopy.target(getNoBackupFilesDir()).isFile()
+                || ModelCopy.staging(getNoBackupFilesDir()).isFile());
         for (View v:new View[]{style,ability,lora,weights,placement,accelerator,export,select,clear,cores,direct,reason,prompt}) v.setEnabled(true);
         send.setEnabled(model!=null); send.setAlpha(model==null ? 0.5f : 1f);
         ability.setEnabled(model!=null); ability.setAlpha(model==null ? 0.5f : 1f);
@@ -701,6 +708,8 @@ public final class Main extends Activity {
             boolean saved=persisted && prefs.edit().putString("model",target.toString()).commit();
             engine.close();
             model=target; checked=target;
+            privateChat=false;
+            prefs.edit().remove(PRIVATE).remove(LAST).apply();
             String message=saved ? "GGUF verificato · Conserva questo file per le prossime versioni." :
                     "GGUF verificato · Riseleziona il file al prossimo avvio.";
             runOnUiThread(()->{
@@ -726,12 +735,103 @@ public final class Main extends Activity {
             if (follow) bottom();
         });
     }
+    private static final String PRIVATE="privateChat17", LAST="storage18";
+    private Button memory;
+    private boolean privateChat, privateChecked, enginePrivate;
+    private void memoryMenu() {
+        if (running) return;
+        File dir=getNoBackupFilesDir();
+        boolean exists=ModelCopy.target(dir).isFile();
+        List<String> options=new ArrayList<>();
+        List<Runnable> actions=new ArrayList<>();
+        if (model!=null) {
+            options.add(exists ? "Confronta · riusa copia" : "Confronta · crea copia");
+            actions.add(()->{
+                if (exists) launchLayers(ProbeService.STORAGE);
+                else new AlertDialog.Builder(this).setTitle("Confronta documento e copia")
+                    .setMessage("Creo una copia verificata di 3,45 GiB. Servono circa 4 GiB liberi. "+
+                        "Seguono quattro prove da 16 token. Lascia l’app aperta. La chat non cambia.")
+                    .setPositiveButton("Avvia",(d,w)->launchLayers(ProbeService.STORAGE))
+                    .setNegativeButton("Annulla",null).show();
+            });
+            options.add("Solo documento · 2 × 16 token");
+            actions.add(()->launchLayers(ProbeService.DOCUMENT));
+            if (exists || privateChat) {
+                options.add(privateChat ? "Usa documento in chat" : "Usa copia privata in chat");
+                actions.add(()->changeSource(!privateChat,false));
+            }
+        }
+        if (prefs.contains(LAST)) {
+            options.add("Ultimo riepilogo");
+            actions.add(()->{
+                String last=prefs.getString(LAST,"");
+                new AlertDialog.Builder(this).setTitle("Ultima prova completata").setMessage(last)
+                    .setPositiveButton("Copia",(d,w)->copyBrief(last)).setNegativeButton("Chiudi",null).show();
+            });
+        }
+        if (exists || ModelCopy.staging(dir).isFile()) {
+            options.add("Elimina copia privata");
+            actions.add(()->new AlertDialog.Builder(this).setTitle("Eliminare la copia privata?")
+                .setMessage("Il documento originale resterà intatto. La chat tornerà al documento.")
+                .setPositiveButton("Elimina",(d,w)->changeSource(false,true)).setNegativeButton("Annulla",null).show());
+        }
+        new AlertDialog.Builder(this).setTitle(privateChat ? "Chat · Copia privata" : "Chat · Documento originale")
+            .setItems(options.toArray(new String[0]),(d,w)->actions.get(w).run())
+            .setNegativeButton("Chiudi",null).show();
+    }
+    private void copyBrief(String text) {
+        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.18",text));
+    }
+    private void verifyPrivate() throws Exception {
+        File dir=getNoBackupFilesDir();
+        if (privateChecked && ModelCopy.target(dir).length()==size()) return;
+        privateChecked=false;
+        ModelCopy.verify(dir,size(),expected(),()->stopped,this::progress);
+        privateChecked=true;
+    }
+    private void changeSource(boolean useCopy,boolean delete) {
+        if (running) return;
+        busy();
+        worker.execute(()->{
+            try {
+                engine.close();
+                if (useCopy) verifyPrivate();
+                else if (model!=null && (!delete || privateChat)) verify();
+                if (stopped) return;
+                privateChat=useCopy;
+                prefs.edit().putBoolean(PRIVATE,useCopy).apply();
+                if (delete) {
+                    privateChecked=false;
+                    ModelCopy.remove(getNoBackupFilesDir());
+                }
+                progress(delete ? "Copia privata eliminata" : useCopy ? "Copia privata attiva" : "Documento attivo");
+            } catch (Exception e) { progress("Operazione non riuscita · "+e.getMessage()); }
+            finally { finishWork(); }
+        });
+    }
+    private void prepareMemory(int events) throws Exception {
+        privateChecked=false;
+        long[] lastThermal={System.nanoTime()};
+        boolean created=ModelCopy.prepare(getNoBackupFilesDir(),()->getContentResolver().openInputStream(model),
+            size(),expected(),()->{
+                if (stopped || !foreground || events!=interruptions()) return true;
+                long now=System.nanoTime();
+                if (now-lastThermal[0]<500000000L) return false;
+                lastThermal[0]=now;
+                return Device.thermalLevel(this)>=3;
+            },this::progress);
+        privateChecked=true;
+        if (created) checked=model;
+        else verify();
+    }
+
     private void launchLayers(int mode) {
+        final boolean memoryTest=mode==ProbeService.STORAGE || mode==ProbeService.DOCUMENT;
         if (running || model==null) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(prompt.getWindowToken(),0);
         busy();
         final int events=interruptions();
-        TextView output=label(mode==ProbeService.LAYERS ? "Impulsi · 36 livelli" :
+        TextView output=label(memoryTest ? "Memoria GGUF" : mode==ProbeService.LAYERS ? "Impulsi · 36 livelli" :
                 mode==ProbeService.PAIRED ? "B/C · stessi ingressi" :
                 mode==ProbeService.STRIPES ? "Generazione A/B/C · CPU" :
                 mode==AcceleratorTest.CPU ? "Test isolato · Solo CPU" : "Test isolato · CPU e acceleratore",14,PAPER);
@@ -743,7 +843,10 @@ public final class Main extends Activity {
                 engine.close();
                 if (Device.thermalLevel(this)>=2 || headroom()<768)
                     throw new IOException("Riprova a telefono fresco e con più memoria disponibile.");
-                verify();
+                if (mode==ProbeService.STORAGE) prepareMemory(events);
+                else verify();
+                if (memoryTest && (Device.thermalLevel(this)>=2 || headroom()<768))
+                    throw new IOException("Attendi che il telefono sia fresco. La copia verificata resta disponibile se creata.");
                 if (stopped || !foreground || events!=interruptions()) throw new IOException("Preparazione interrotta");
                 String before=sample();
                 ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(model,"r");
@@ -765,6 +868,18 @@ public final class Main extends Activity {
                                 if (isDestroyed() || isFinishing()) return;
                                 showReport(output,stats,full,completed ? "Chat invariata. Copia risultati include tutti i dettagli." :
                                         "Risultati parziali. Copia risultati include la diagnosi.",summary);
+                                if (completed && memoryTest) {
+                                    prefs.edit().putString(LAST,summary).apply();
+                                    Button brief=button("Copia riepilogo");
+                                    brief.setOnClickListener(v->{ copyBrief(summary); brief.setText("Riepilogo copiato"); });
+                                    add(feed,brief,6);
+                                    if (mode==ProbeService.STORAGE) {
+                                        Button change=button("Scegli sorgente della chat");
+                                        change.setOnClickListener(v->memoryMenu());
+                                        add(feed,change,6);
+                                    }
+                                    bottom();
+                                }
                                 prefs.edit().remove(ProbeClient.PENDING).apply();
                                 finishWork();
                             });
@@ -802,6 +917,7 @@ public final class Main extends Activity {
         final boolean useGpu=vulkan, fastCores=preferFast;
         final boolean quick=fast;
         final boolean test=question==null;
+        final boolean usePrivate=mode==Mode.CHAT && privateChat;
         final String system=scene ? Conversation.SCENE : instructions;
         final Conversation session=sessions.use(scene);
         final OutputLora.Trial[] trials=!comparison ? null : styles ? OutputLora.styles(slider) : OutputLora.levels(system);
@@ -832,7 +948,8 @@ public final class Main extends Activity {
                     inProbe=true;
                 }
                 if (bpe==null) bpe=new Bpe(getAssets().open("vocab.bin"));
-                verify();
+                if (usePrivate) verifyPrivate();
+                else verify();
                 if (stopped) return;
                 Conversation.Turn turn=test ? null : session.begin(bpe,question,quick,system);
                 int needed=comparison ? OutputLora.capacity(bpe,trials,draft) :
@@ -840,15 +957,18 @@ public final class Main extends Activity {
                     Engine.slots(turn.prompt.length,quick ? 256 : Conversation.OUTPUT);
                 // Grow only between chat turns. A benchmark always uses its
                 // selected capacity regardless of the previous conversation.
-                boolean warm=engine.fits(count,useGpu,needed) && engine.cached()==useInt8 && engine.headOnly()==headOnly &&
+                boolean warm=enginePrivate==usePrivate && engine.fits(count,useGpu,needed) && engine.cached()==useInt8 && engine.headOnly()==headOnly &&
                         (!test || engine.capacity()==needed);
                 String local="";
                 if (!warm) {
                     progress(useGpu ? "Preparazione Vulkan…" : "Apertura del motore…");
-                    try (ParcelFileDescriptor file=getContentResolver().openFileDescriptor(model,"r")) {
+                    try (ParcelFileDescriptor file=usePrivate ?
+                            ParcelFileDescriptor.open(ModelCopy.target(getNoBackupFilesDir()),ParcelFileDescriptor.MODE_READ_ONLY) :
+                            getContentResolver().openFileDescriptor(model,"r")) {
                         if (file==null || file.getStatSize()<0)
                             throw new IOException("Scegli una copia nella memoria interna.");
                         engine.open(file.getFd(),count,useGpu,needed);
+                        enginePrivate=usePrivate;
                     }
                     if (useInt8) {
                         engine.setHeadOnly(headOnly);
@@ -877,7 +997,7 @@ public final class Main extends Activity {
                     int events=interruptions();
                     int selected=profile==Policy.AUTO ? 5 : profile;
                     engine.useThreads(selected);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · LoRA IT 0.1\nFast · CPU · A originale · "+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.18 · LoRA IT 0.1\nFast · CPU · A originale · "+
                             selected+" thread · "+trials.length+" sessioni indipendenti\n"+comparisonLabel);
                     boolean complete=OutputLora.compare(engine,bpe,trials,draft,
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -888,7 +1008,7 @@ public final class Main extends Activity {
                 } else if (skills) {
                     int events=interruptions();
                     engine.useThreads(profile);
-                    StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · "+Policy.label(profile)+
+                    StringBuilder report=new StringBuilder("Shinkei Lab 0.18 · "+Policy.label(profile)+
                             " · "+engine.backend()+" · "+setup);
                     boolean complete=Ability.run(engine,bpe,Conversation.FREE.equals(system),
                             ()->stopped || !foreground || interruptions()!=events || Device.thermalLevel(this)>=3,
@@ -897,7 +1017,8 @@ public final class Main extends Activity {
                     showReport(output,stats,report.toString(),"Test Fast indipendenti · Chat invariata");
                     progress(complete ? "Test terminato" : "Test incompleto");
                 } else if (test) benchmark(output,stats,setup,profile,mode);
-                else generate(session,turn,quick,output,stats,setup,start,profile,amount);
+                else generate(session,turn,quick,output,stats,setup+
+                        (usePrivate ? " · Copia privata" : " · Documento"),start,profile,amount);
                 if (useGpu && engine.backend().startsWith("CPU")) {
                     runOnUiThread(()->{
                         vulkan=false;
@@ -906,7 +1027,7 @@ public final class Main extends Activity {
                     });
                 }
             } catch (Exception e) {
-                engine.close(); checked=null;
+                engine.close(); checked=null; privateChecked=false;
                 update(stats,"Errore · "+e.getMessage());
                 progress("Operazione non riuscita");
                 if (!test) runOnUiThread(()->prompt.setText(question));
@@ -963,7 +1084,7 @@ public final class Main extends Activity {
             stats.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Dettagli della risposta")
                 .setMessage(report).setNegativeButton("Chiudi",null)
                 .setPositiveButton("Copia",(d,w)->getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.16",report))).show());
+                    .setPrimaryClip(ClipData.newPlainText("Shinkei Lab 0.18",report))).show());
         });
         progress(note);
     }
@@ -978,7 +1099,7 @@ public final class Main extends Activity {
         int[] ids=bpe.prompt("quanto fa 4+4",false);
         int startPauses=pauses,startWarnings=memoryWarnings;
         Policy benchmarkPolicy=new Policy();
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.16 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.18 · "+Policy.label(threads)+" · "+setup+"\n"+sample());
         update(output,report.toString());
         progress("Riscaldamento automatico…");
         RunStats warmup=new RunStats(engine,new Policy(),threads,()->Device.thermalLevel(this));
@@ -1156,7 +1277,7 @@ public final class Main extends Activity {
             Button copy=button("Copia risultati");
             copy.setOnClickListener(v->{
                 getSystemService(ClipboardManager.class).setPrimaryClip(
-                    ClipData.newPlainText("Shinkei Lab 0.16 · Risultati",result));
+                    ClipData.newPlainText("Shinkei Lab 0.18 · Risultati",result));
                 copy.setText("Risultati copiati");
             });
             add(feed,copy,6);
