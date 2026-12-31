@@ -19,6 +19,9 @@ INT8 values, exact updates and threshold approximations on Think 5B.
 [Threshold pruning study](PRUNING.md) · Free generation, held-out token
 probabilities and isolated timings at layers 3 and 4.
 
+[Weight traffic and two-stage selection](BANDWIDTH.md) · Host-only matrix
+inventory, Q4_K sensitivity and greedy vocabulary shortlisting.
+
 ## Android 0.23 · Shinkei Lab
 
 Version code 26 supports two installation paths. Use
