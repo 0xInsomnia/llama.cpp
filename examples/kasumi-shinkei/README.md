@@ -22,6 +22,9 @@ probabilities and isolated timings at layers 3 and 4.
 [Weight traffic and two-stage selection](BANDWIDTH.md) · Host-only matrix
 inventory, Q4_K sensitivity and greedy vocabulary shortlisting.
 
+[FFN gating study](GATE.md) · Selective up-projection rows, trailing zero
+blocks and short versus longer greedy continuations on the host.
+
 ## Android 0.23 · Shinkei Lab
 
 Version code 26 supports two installation paths. Use
