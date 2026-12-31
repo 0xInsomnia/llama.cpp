@@ -21,16 +21,18 @@ struct ffn_lab {
     std::array<vector128,parts> activations;
     std::array<float,parts> scales;
     std::atomic<int> next{0};
-    bool grouped=false;
+    bool grouped=false, suffix=false;
     void guard() const {
         if (stop.load(std::memory_order_relaxed)) throw std::runtime_error("Interrotto");
     }
-    ffn_lab(const layer_probe::record & data,const std::atomic<bool> & flag)
+    ffn_lab(const layer_probe::record & data,const std::atomic<bool> & flag,const order * history=nullptr)
         : r(data),stop(flag),plain(parts*rows),stripes(parts*rows),weight_scale(parts*rows) {
+        suffix=history!=nullptr;
         static_assert(samples==4 && n%tile==0 && width%tile==0);
         const auto unpack=ggml_get_type_traits(r.weight->type)->to_float;
         if (!unpack) throw std::runtime_error("Q6_K non disponibile");
         for (int b=0;b<parts;b++) {
+            if (history) { perm[b]=history[b]; continue; }
             vector128 x,y;
             encode(r.xs[0].data()+b*tile,x);
             encode(r.xs[1].data()+b*tile,y);
@@ -67,7 +69,8 @@ struct ffn_lab {
             if (grouped) {
                 const auto a=activations[b];
                 for (int j=0;j<tile;j++) activations[b][j]=a[perm[b][j]];
-                lists[b].prepare(activations[b],path==3);
+                if (suffix) lists[b].prepare_suffix(activations[b],path==3);
+                else lists[b].prepare(activations[b],path==3);
             }
         }
         next.store(0);
@@ -119,10 +122,11 @@ struct ffn_lab {
             job.prepare(s,3);
             for (int b=0;b<parts;b++) {
                 result[6]+=silent(dense_x[b]);
-                result[7]+=silent(job.activations[b]);
+                result[7]+=event_list::groups-job.lists[b].count;
                 event_list all;
                 all.prepare(job.activations[b],false);
-                if (job.lists[b].count+silent(job.activations[b])!=all.count)
+                int zeros=silent(job.activations[b]);
+                if (job.lists[b].count+(zeros>=event_list::minimum ? zeros : 0)!=all.count)
                     throw std::runtime_error("Conteggio gruppi non valido");
                 for (int t=0;t<rows;t++) {
                     integers a,complete,sparse;

@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.19 · Shinkei Lab
+## Android 0.21 · Shinkei Lab
 
-Version code 22 supports two installation paths. Use
+Version code 24 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.18.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.20.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -25,6 +25,63 @@ With the flag unset the development build retains the separate
 `it.kasumi.shinkei.lab.next` ID. It can coexist with the original
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
+
+### Direct recurrent updates and adaptive INT8 events
+
+The standard FP32 CPU path updates the shared and two routed banks in
+place across 26 layers. Routing and model weights are unchanged. Compact
+FP16 retains the previous implementation. The adaptive INT8 experiment
+is isolated in the lab. Its arithmetic is exact relative to dense INT8
+with the same quantization and ordering, not necessarily to Q6_K.
+
+`shinkei-active` compares the packed and direct graphs bit for bit at
+1, 4, 5 and 6 threads over 68 steps each, including ties and zero inputs.
+It checks all bank IDs, outputs and the entire state. `shinkei-spikes`
+tests 330 permuted tiles. Both passed on x86-64 and under ARM64 emulation.
+Emulation timings are unsuitable for phone performance estimates.
+
+#### Reproduction on a Linux development host
+
+The standard CPU chat and both lab experiments are separate. At 512
+slots the standard FP32 graph scratch allocation dropped from 26,089,984
+to 4,558,848 bytes. The persistent allocation stayed at 341,880,000 bytes.
+For the direct update comparison, use `mobile/tests/CheckDecodeSpeed.java`
+with the Lab vocabulary as argument and the pinned GGUF on stdin. Load
+one JNI library per JVM. After warm-up, alternate old and direct builds in
+ABBA BAAB order. On one x86-64 host with five threads and four runs per
+build, median time between the first and last of 32 tokens was 3.747 s
+versus 3.180 s. All eight token sequences matched. This comparison used
+the standard FP32 path before any lab-only prefix tests.
+
+To inspect the 36 down projections, compile `mobile/tests/CheckEventInputs.java`
+alongside the tokenizer and run it with the vocabulary as argument. Pipe
+its output into the host diagnostic below. From this example directory,
+set BUILD to the static CMake build directory (OpenMP off) and JAVA_HOME
+to the JDK root.
+
+```sh
+c++ -O3 -std=c++17 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+  -I../../ggml/include mobile/tests/check-events.cpp \
+  "$BUILD/libshinkei-ggml.a" "$BUILD/ggml/src/libggml.a" \
+  "$BUILD/ggml/src/libggml-cpu.a" "$BUILD/ggml/src/libggml-base.a" \
+  -ldl -lpthread -o check-events
+./check-events model.gguf < prompts.ids > counts.csv 2> timings.log
+```
+
+The CSV contains counts on T17–T32. Divide quartet counts by 32 times
+the block count. The upper bound allows a new permutation per block and
+input, ignoring its cost. On three Think prompts only layers 3 and 4 had
+a mean prefix above 5% (30.54% and 14.74%). The mean across all layers
+was 1.32%. These inputs are exploratory. Performance on other inputs or
+architectures can differ. The diagnostic recomputes the order and counts
+independently, checks them against the lab code and runs balanced pairs
+for layers 3 and 4. Each PAIR row contains prompt, layer, held-out index,
+B1/C1/B2/C2 nanoseconds, major faults, skipped quartets and first method.
+In a five-thread x86-64 run the median paired time change over the 48
+held-out inputs was -25.24% at layer 3 (48 wins) and -13.04% at layer 4
+(45 wins). All 768 INT8 output pairs were equal. These are isolated
+down projections with packing excluded. The scan used the same prompts
+for layer selection, so this is not an independent generalization test.
 
 ### Memoria · GGUF
 
@@ -82,7 +139,7 @@ shutdown is simulated.
 ### Test impulsi · CPU / enn
 
 Tap **Test impulsi · CPU / enn**, choose a mode and tap **Avvia**.
-The default **B/C · stessi ingressi · 1 × 32 token** measures how much
+The default **B/C · impulsi in sequenza · 1 × 32 token** measures how much
 time the active-group path saves or costs on the same FFN inputs.
 Use **Copia risultati** for the per-layer breakdown. Keep the phone cool,
 unplugged and the app in the foreground.
@@ -94,14 +151,18 @@ unplugged and the app in the foreground.
   energy estimate. Gaps include callbacks. Fault counts cover native body
   and head computation. A high count alone cannot identify the cause of
   a pause. No power estimate is assigned to B or C.
-- T8 and T16 determine the order within each 128-column block. T17–T32
+- T1–T16 determine the order within each 128-column block. T17–T32
   supply 16 held-out vectors per layer. The service copies those inputs
-  and the three Q6_K down matrices for layers 3, 18 and 36. It destroys
+  and the three Q6_K down matrices for layers 3, 4 and 36. It destroys
   the original engine before packing and measuring one layer at a time.
 - Both paths use the same INT8 layout, weights and five-thread CPU pool.
-  B retains every group. C omits only exact zero quartets. The two
-  calibration inputs warm up both paths. Timings include activation
-  quantization, permutation, list construction and matrix multiplication.
+  Within a block we sort by increasing number of nonzero samples, breaking
+  ties by the 16-bit activity history and original column order. B processes
+  every group. C skips only the contiguous prefix of exact zero quartets
+  on the current input and reads the remaining groups in order. The previous
+  samples never decide which products can be omitted. T8 and T16 warm up
+  both paths. Timings include activation quantization, permutation, prefix
+  detection for C and matrix multiplication.
   They exclude weight packing and output validation.
 - For each held-out input, four blocks run in alternating BCCB and CBBC
   order. The order of the 16 inputs reverses on successive rounds.
@@ -126,6 +187,8 @@ There is no NNAPI call or persistent weight conversion.
 - A uses the original graph. B uses the INT8 **Tutti** path on three FFN
   down projections (layers 3, 18 and 36). C uses **Attivi** on those same
   weights and skips only groups of four exact zeros after quantization.
+  This separate experiment retains the two-sample ordering and adaptive
+  index list (minimum four zero quartets), not the B/C prefix experiment.
 - A separate 16-token warm-up with a counting prompt learns the same
   within-block ordering rule as the matrix test at T8 and T16. Packing
   creates about 71.3 MiB of weights and scales for the three layers. The
@@ -247,13 +310,15 @@ four computations on the same captured activations.
 | --- | --- |
 | Q6_K | Original GGML projection |
 | INT8 denso | INT8 in row order, scaled per 128 × 128 block |
-| Tutti | Reordered INT8, every quartet in the list |
-| Attivi | Same reordered INT8 kernel, skipping only exact zero quartets |
+| Tutti | Reordered INT8, contiguous traversal of all quartets |
+| Attivi | Same INT8 layout, adaptive traversal of exact nonzero quartets |
 
 Within each 128-column block the inputs are grouped by their pair of zero
 indicators at T8 and T16. The same order is applied to weights and inputs.
-Each quartet occupies 128 consecutive bytes for 32 output rows. A single
-list built for each input block serves all 20 output tiles. The lab stores
+Each quartet occupies 256 consecutive bytes for 64 output rows. A single
+decision for each input block serves all 20 output tiles. Below four
+silent quartets C uses the same dense traversal as B. Otherwise it builds
+a list of active groups. The report counts actual omissions after gating. The lab stores
 two weight layouts. Their INT8 payload is 47.5 MiB for one layer.
 
 T24 and T32 are held out. The test verifies all 389,120 block sums per
@@ -349,7 +414,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.19 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.21 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -394,7 +459,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.19. It adds a short
+**Stile · Libera** is the initial chat setting in 0.21. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -790,11 +855,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.19. The packager checks the layer,
+Build a fresh native library for 0.21. The packager checks the layer,
 paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.19 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.21 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -890,7 +955,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.19 runtime stability must be measured on the device.
+0.21 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned
@@ -983,7 +1048,7 @@ zero vectors, small vectors, identity updates, extreme logits and changing route
 
 On Linux x86-64, GCC 14.2 direct builds with and without OpenMP passed at
 1 and 4 threads. Native CMake tests also passed.
-The small graph used about 12.2 MiB of GGML scratch in these tests, separate
+The original packed graph used about 12.2 MiB of GGML scratch in these tests, separate
 from the 10 MiB of persistent state per layer. This is not a full-model peak.
 
 ### Graph contract
@@ -991,11 +1056,14 @@ from the 10 MiB of persistent state per layer. This is not a full-model peak.
 - Allocate the seven inputs in persistent storage. Clear the state once per
   independent sequence. Input shapes and address order are in `sse-ggml.h`.
 - Call `shinkei::build_step` and expand **both** `output` and `updated`.
-  Only the latter writes recurrent state. See `check-ggml.cpp` for usage with
+  The FP32 kernel writes the state directly. The updated view enforces
+  a dependency on that write. See `check-ggml.cpp` for usage with
   deferred allocation. Preserve `banks` as a graph output if inspecting it.
-- Softmax and top-two selection happen inside the graph. The shared and two
-  active banks form three sequences for `ggml_gated_delta_net_ext`. The output
-  is summed and `ggml_set_rows` writes only these three banks.
+- Softmax and top-two selection happen inside the graph. The FP32 CPU kernel
+  partitions the 96 active bank/head pairs between workers. Each writes
+  independent rows. The FP16 and FP32 reference paths gather the three
+  banks for `ggml_gated_delta_net_ext` and write them with `ggml_set_rows`.
+  Both implementations sum the three contributions in the same order.
 - State stays in GGML layout (K contiguous). The scalar reference uses V
   contiguous. Transpose each head only when comparing or exchanging state.
 - Weight Q/K before normalization. RMS normalization with epsilon divided by

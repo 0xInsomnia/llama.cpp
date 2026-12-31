@@ -3,67 +3,80 @@
 
 namespace shinkei::lab {
 
-// One entry selects four signed, quantized inputs. Build once per input
-// block and reuse it across all 20 output tiles. The control keeps every
-// quartet, including zeros, and calls the very same projection kernel.
+// One decision per 128 quantized values, shared across 20 output tiles.
+// Require at least four silent quartets to pay for indirect addressing.
+// The dense stream never loads indices. No nonzero lane can be omitted.
 struct event_list {
+    static constexpr int groups=tile/4, minimum=4;
     struct entry { uint32_t group,lane; };
-    std::array<entry,tile/4> items;
-    int count=0;
+    std::array<entry,groups> items;
+    std::array<uint32_t,groups> lanes;
+    int count=groups,first=0;
+    // A dense suffix needs neither an index list nor a per-group branch.
+    void prepare_suffix(const vector128 & x,bool skip) {
+        std::memcpy(lanes.data(),x.data(),tile);
+        first=0;
+        if (skip) while (first<groups && !lanes[first]) ++first;
+        count=groups-first;
+    }
     void prepare(const vector128 & x,bool skip) {
+        std::memcpy(lanes.data(),x.data(),tile);
+        first=0;
+        count=groups;
+        if (!skip) return;
+        uint32_t mask=0;
+        for (int j=0;j<groups;j++) mask|=uint32_t(lanes[j]!=0)<<j;
+        if (__builtin_popcount(mask)>groups-minimum) return;
         count=0;
-        for (int j=0;j<tile;j+=4) {
-            uint32_t lane;
-            std::memcpy(&lane,x.data()+j,4);
-            if (!skip || lane) items[count++]={uint32_t(j/4),lane};
+        while (mask) {
+            uint32_t j=uint32_t(__builtin_ctz(mask));
+            items[count++]={j,lanes[j]};
+            mask&=mask-1;
         }
     }
 };
 
-// Each group is contiguous for 32 output rows (128 bytes). Each of the
-// four stripes consumes the list in ascending order, with no weight
-// loads for omitted entries. All accumulators are signed 32-bit.
+// A selected event feeds 64 outputs at once. Two aligned 128-byte
+// chunks per group, no extra weight storage. Never index past a row.
 struct alignas(64) event_stripes {
     static_assert(tile==128);
-    tile_data weights;
+    std::array<std::array<int8_t,256>,64> weights;
     void pack(const tile_data & original,const std::array<uint8_t,tile> & perm) {
         for (int r=0;r<tile;r++) for (int j=0;j<tile;j++)
-            weights[(r/32)*32+j/4][4*(r%32)+j%4]=original[r][perm[j]];
+            weights[(r/64)*32+j/4][4*(r%64)+j%4]=original[r][perm[j]];
     }
-    void project(const event_list & events,integers & out) const {
-        for (int i=0;i<tile;i+=32) {
+    template<bool sparse>
+    void compute(const event_list & events,integers & out) const {
+        const int count=sparse ? events.count : event_list::groups;
+        for (int i=0;i<tile;i+=64) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-            int32x4_t a=vdupq_n_s32(0),b=a,c=a,d=a,e=a,f=a,g=a,h=a;
-            for (int j=0;j<events.count;j++) {
-                const auto item=events.items[j];
-                auto x=vreinterpretq_s8_u32(vdupq_n_u32(item.lane));
-                const auto * w=weights[i+item.group].data();
-                a=vdotq_s32(a,vld1q_s8(w),x);
-                b=vdotq_s32(b,vld1q_s8(w+16),x);
-                c=vdotq_s32(c,vld1q_s8(w+32),x);
-                d=vdotq_s32(d,vld1q_s8(w+48),x);
-                e=vdotq_s32(e,vld1q_s8(w+64),x);
-                f=vdotq_s32(f,vld1q_s8(w+80),x);
-                g=vdotq_s32(g,vld1q_s8(w+96),x);
-                h=vdotq_s32(h,vld1q_s8(w+112),x);
-            }
-            auto * y=out.data()+i;
-            vst1q_s32(y,a);     vst1q_s32(y+4,b);
-            vst1q_s32(y+8,c);   vst1q_s32(y+12,d);
-            vst1q_s32(y+16,e);  vst1q_s32(y+20,f);
-            vst1q_s32(y+24,g);  vst1q_s32(y+28,h);
+            int32x4_t acc[16]={};
 #else
-            std::fill_n(out.data()+i,32,0);
-            for (int j=0;j<events.count;j++) {
-                const auto item=events.items[j];
+            std::fill_n(out.data()+i,64,0);
+#endif
+            for (int j=sparse ? 0 : events.first;j<count;j++) {
+                const auto group=sparse ? events.items[j].group : uint32_t(j);
+                const auto lane=sparse ? events.items[j].lane : events.lanes[j];
+                const auto * w=weights[i/2+group].data();
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+                const auto x=vreinterpretq_s8_u32(vdupq_n_u32(lane));
+#pragma clang loop unroll(full)
+                for (int r=0;r<16;r++) acc[r]=vdotq_s32(acc[r],vld1q_s8(w+16*r),x);
+#else
                 int8_t x[4];
-                std::memcpy(x,&item.lane,4);
-                const auto & w=weights[i+item.group];
-                for (int r=0;r<32;r++) for (int k=0;k<4;k++)
+                std::memcpy(x,&lane,4);
+                for (int r=0;r<64;r++) for (int k=0;k<4;k++)
                     out[i+r]+=int(x[k])*w[4*r+k];
+#endif
             }
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+            for (int r=0;r<16;r++) vst1q_s32(out.data()+i+4*r,acc[r]);
 #endif
         }
+    }
+    void project(const event_list & events,integers & out) const {
+        if (events.first || events.count==event_list::groups) compute<false>(events,out);
+        else compute<true>(events,out);
     }
 };
 static_assert(sizeof(event_stripes)==sizeof(tile_data));

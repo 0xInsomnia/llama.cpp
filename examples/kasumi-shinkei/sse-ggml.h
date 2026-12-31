@@ -24,6 +24,6 @@ struct result {
 
 // Keep state in persistent storage. Expand both output and updated in the
 // graph. Clear state before the first token of each unrelated sequence.
-result build_step(ggml_context * ctx, const inputs & in);
+result build_step(ggml_context * ctx, const inputs & in, bool direct=true);
 
 } // namespace shinkei

@@ -687,9 +687,10 @@ struct replay_data {
     std::array<saved,3> data;
     std::atomic<bool> interrupted{false};
     std::unique_ptr<ggml_threadpool,decltype(&ggml_threadpool_free)> pool{nullptr,ggml_threadpool_free};
-    static constexpr auto & selected=lab::paired_inputs::selected;
+    const int * selected=lab::stripe_decode::selected;
     std::unique_ptr<lab::paired_inputs> pairs;
     explicit replay_data(engine & e) {
+        if (e.pairs) selected=lab::paired_inputs::selected;
         if (!meta) throw std::runtime_error("Memoria insufficiente");
         for (size_t i=0;i<data.size();i++) {
             if (e.interrupted.load()) throw std::runtime_error("Interrotto");
@@ -765,7 +766,8 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_pairedFFN(
         const auto & record=d->get(index);
         const auto & inputs=d->pairs->get(index);
         d->ensure_pool();
-        auto values=lab::paired_ffn(record,inputs,d->interrupted,d->pool.get());
+        auto orders=d->pairs->orders(index);
+        auto values=lab::paired_ffn(record,inputs,d->interrupted,d->pool.get(),orders.data());
         std::vector<jlong> copy(values.begin(),values.end());
         auto result=env->NewLongArray(copy.size());
         if (result) env->SetLongArrayRegion(result,0,copy.size(),copy.data());

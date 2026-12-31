@@ -70,6 +70,7 @@ public final class CheckPaired {
                     ()->null,()->0,()->2800,x->last[0]=x);
             System.out.println(result.full);
             expect(!e.ready(5) && last[0].contains("Livello 36") && result.full.startsWith(last[0]));
+            expect(result.full.contains("Livello 04") && !result.full.contains("Livello 18"));
             expect(result.full.split("128/128 coppie",-1).length==4);
             expect(result.full.contains("Energia telefono · n.d.") && result.summary.contains("384/384"));
             reject(()->e.pairLayer(2));

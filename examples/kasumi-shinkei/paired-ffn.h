@@ -4,23 +4,61 @@
 
 namespace shinkei::lab {
 
-// Keep just the three real inputs for T17..32. The normal probe already
-// holds T8 and T16 for ordering. Never store prompt or generated text.
+// One nonzero bit per activation at T1..16. Freeze the permutation before
+// recording the evaluation set. Zeros are still checked on every new input.
+struct event_history {
+    std::array<uint16_t,tile> seen{};
+    void add(const vector128 & a) {
+        for (int j=0;j<tile;j++) seen[j]=uint16_t((seen[j]<<1)|(a[j]!=0));
+    }
+    ffn_lab::order order() const {
+        ffn_lab::order result;
+        for (int j=0;j<tile;j++) result[j]=uint8_t(j);
+        std::stable_sort(result.begin(),result.end(),[&](int i,int j) {
+            int n=__builtin_popcount(seen[i]),m=__builtin_popcount(seen[j]);
+            return n!=m ? n<m : seen[i]<seen[j];
+        });
+        return result;
+    }
+};
+
 struct paired_inputs {
-    static constexpr int selected[]={2,17,35};
+    static constexpr int selected[]={2,3,35};
     static constexpr int count=16;
     using activation=std::array<float,intermediate>;
     using series=std::array<activation,count>;
     std::array<series,3> xs;
-    int filled=0;
+    std::array<std::array<event_history,ffn_lab::parts>,3> history{};
+    int filled=0, calibrated=0;
     void append(const layer_probe & probe,int token) {
-        if (token<=16) return;
+        if (token<=16) {
+            if (token!=calibrated+1) throw std::runtime_error("Indice di calibrazione non valido");
+            for (size_t i=0;i<xs.size();++i) {
+                auto * x=static_cast<const float *>(probe.records.at(selected[i]).input->data);
+                for (int b=0;b<ffn_lab::parts;b++) {
+                    vector128 a;
+                    encode(x+b*tile,a);
+                    history[i][b].add(a);
+                }
+            }
+            ++calibrated;
+            return;
+        }
+        if (calibrated!=16) throw std::runtime_error("Calibrazione incompleta");
         if (token!=17+filled || filled>=count) throw std::runtime_error("Indice di raccolta non valido");
         for (size_t i=0;i<xs.size();++i) {
             const auto & record=probe.records.at(selected[i]);
             std::memcpy(xs[i][filled].data(),record.input->data,intermediate*sizeof(float));
         }
         ++filled;
+    }
+    std::array<ffn_lab::order,ffn_lab::parts> orders(int index) const {
+        std::array<ffn_lab::order,ffn_lab::parts> out;
+        for (size_t i=0;i<xs.size();++i) if (selected[i]==index && calibrated==16) {
+            for (int b=0;b<ffn_lab::parts;b++) out[b]=history[i][b].order();
+            return out;
+        }
+        throw std::runtime_error("Calibrazione non disponibile");
     }
     const series & get(int index) const {
         if (filled!=count) throw std::runtime_error("Raccolta incompleta");
@@ -41,9 +79,9 @@ inline int64_t process_faults() {
 // first method (0 = B, 1 = C). No samples are discarded here.
 inline std::vector<int64_t> paired_ffn(const layer_probe::record & data,
                                       const paired_inputs::series & xs,
-                                      const std::atomic<bool> & stop,ggml_threadpool_t pool) {
+                                      const std::atomic<bool> & stop,ggml_threadpool_t pool,const ffn_lab::order * history=nullptr) {
     constexpr int rounds=4;
-    ffn_lab job(data,stop);
+    ffn_lab job(data,stop,history);
     std::vector<tile_data>().swap(job.plain);
     std::unique_ptr<ggml_context,decltype(&ggml_free)> ctx(ggml_init({2u<<20,nullptr,false}),ggml_free);
     if (!ctx || !pool) throw std::runtime_error("Risorse CPU mancanti");
@@ -73,12 +111,13 @@ inline std::vector<int64_t> paired_ffn(const layer_probe::record & data,
             if (status!=GGML_STATUS_SUCCESS || job.next.load()<ffn_lab::rows || elapsed<=0)
                 throw std::runtime_error("Misura B/C incompleta");
             row[2*(j/2)+path]=elapsed;
+            if (path==1 && j<2) {
+                for (const auto & list:job.lists) row[5]+=event_list::groups-list.count;
+            }
             std::memcpy(answers[j].data(),dst->data,sizeof(float)*width);
         }
         const int64_t after=process_faults();
         row[4]=(before>=0 && after>=before) ? after-before : -1;
-        // Both paths retain the same reordered activations.
-        for (const auto & a:job.activations) row[5]+=ffn_lab::silent(a);
         for (int i=0;i<width;i++) {
             const float ref=answers[0][i];
             if (!std::isfinite(ref) || ref!=answers[1][i] || ref!=answers[2][i] || ref!=answers[3][i])

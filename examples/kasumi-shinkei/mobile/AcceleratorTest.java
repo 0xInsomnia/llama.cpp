@@ -178,7 +178,7 @@ final class AcceleratorTest {
             }
             check(stop);
             if (count[0]!=32) throw new IllegalStateException("Mancano campioni");
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.19 · Test impulsi · CPU / enn\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.21 · Test impulsi · CPU / enn\n")
                 .append(fmt("CPU · 5 thread · A originale · LoRA spento · 32 token in %.2f s\n",(end-start)/1e9))
                 .append("Energia telefono · ").append(meter.report()).append("\n").append(meter.diagnostics())
                 .append("\nSolo generazione CPU con prompt e raccolta. Prove successive escluse.");
@@ -193,7 +193,7 @@ final class AcceleratorTest {
             report.append("\n\nCPU · matrici intere 2.560 × 9.728 · scale per blocco")
                 .append("\nOrdine da T8 e T16. Misure su T24 e T32 · 8 esecuzioni per metodo e numero di thread.")
                 .append("\nTempi in ms · Q6_K / INT8 denso / tutti / attivi")
-                .append("\n«Tutti» elabora ogni gruppo. «Attivi» usa gli stessi pesi e salta i gruppi di quattro zeri.")
+                .append("\n«Tutti» elabora ogni gruppo. «Attivi» salta le quartine nulle se ce ne sono almeno 4 su 32 nel blocco.")
                 .append("\nVariazione del tempo a 5 thread. Un valore negativo indica un risparmio.");
             for (int level:new int[]{3,18,36}) {
                 check(stop);
@@ -204,7 +204,7 @@ final class AcceleratorTest {
                     throw new IllegalStateException("Verifica FFN incompleta");
                 for (double v:r) if (!Double.isFinite(v) || v<0) throw new IllegalStateException("Misura FFN non valida");
                 summary.append(fmt("\n%02d · %.3f / %.3f / %.3f / %.3f",level,r[3],r[4],r[12],r[5]));
-                report.append(fmt("\n\nLivello %02d · gruppi saltati %.3f%% → %.3f%%",level,r[6],r[7]))
+                report.append(fmt("\n\nLivello %02d · gruppi nulli prima del riordino %.3f%% · saltati dopo %.3f%%",level,r[6],r[7]))
                     .append(fmt("\n1 thread · %.3f / %.3f / %.3f / %.3f",r[0],r[1],r[11],r[2]))
                     .append(fmt("\n5 thread · %.3f / %.3f / %.3f / %.3f",r[3],r[4],r[12],r[5]))
                     .append(fmt("\nAttivi rispetto a tutti · %+.1f%% · più rapido in %.0f/8",100*(r[5]/r[12]-1),r[13]))
@@ -227,7 +227,7 @@ final class AcceleratorTest {
             }
             report.append("\n").append(status);
             checkpoint.accept(report.toString());
-            summary.insert(0,"Test isolato · 0.19\n"+status+"\n\n");
+            summary.insert(0,"Test isolato · 0.21\n"+status+"\n\n");
             summary.append("\n\nEnergia telefono · ").append(meter.report());
             return new LayerTest.Result(summary.toString(),report.toString());
         } finally { engine.close(); }

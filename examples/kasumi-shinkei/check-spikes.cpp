@@ -86,14 +86,34 @@ int main() {
             int v=j/4<k%33 ? (j%4 ? rnd(rng) : (j%8 ? -127 : 127)) : 0;
             a[perm[j]]=reordered[j]=int8_t(v);
         }
+        if (k>=33 && k<66) {
+            std::reverse(reordered.begin(),reordered.end());
+            for (int j=0;j<tile;j++) a[perm[j]]=reordered[j];
+        }
+        if (k>=165) {
+            std::shuffle(reordered.begin(),reordered.end(),rng);
+            for (int j=0;j<tile;j++) a[perm[j]]=reordered[j];
+        }
+        int live=0;
+        for (int j=0;j<tile;j+=4)
+            live+=bool(reordered[j]||reordered[j+1]||reordered[j+2]||reordered[j+3]);
         dense(w,a,d);
         for (bool sparse:{false,true}) {
             event_list plan;
             plan.prepare(reordered,sparse);
-            if (plan.count!=(sparse ? k%33 : 32)) return 19;
+            if (plan.count!=(sparse && live<=28 ? live : 32)) return 19;
             packed.project(plan,c);
             if (c!=d) return 20;
+            plan.prepare_suffix(reordered,sparse);
+            int prefix=0;
+            while (prefix<tile && !reordered[prefix]) ++prefix;
+            if (plan.count!=32-(sparse ? prefix/4 : 0)) return 21;
+            packed.project(plan,c);
+            if (c!=d) return 22;
+            plan.prepare(reordered,sparse);
+            packed.project(plan,c);
+            if (c!=d) return 23;
         }
     }
-    std::puts("PASS: 330 reordered blocks, packing, active groups, integrated events, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
+    std::puts("PASS: 330 reordered blocks with suffix and adaptive traversal, packing, active groups, integrated events, compressed latency, latency and signed spike accumulation, extrema, zeros, random tiles");
 }

@@ -10,7 +10,7 @@ import java.util.function.Supplier;
 /** A single CPU generation followed by matched, detached projection replays. */
 final class PairedTest {
     private static final int TOKENS=16, ROUNDS=4, FIELDS=7, BLOCKS=TOKENS*ROUNDS;
-    private static final int[] LAYERS={3,18,36};
+    private static final int[] LAYERS={3,4,36};
     private static String fmt(String pattern,Object... args) {
         return String.format(Locale.ITALY,pattern,args);
     }
@@ -78,7 +78,7 @@ final class PairedTest {
         return fmt("Somma delle tre proiezioni · mediane su 16 ingressi\n"+
                 "B Tutti %.3f ms · C Attivi %.3f ms\n"+
                 "Tempo C rispetto a B · %+.2f%% · C più rapido su %d/16 ingressi\n"+
-                "Tempo C rispetto a B per livello\n03 · %+.2f%%     18 · %+.2f%%     36 · %+.2f%%\n"+
+                "Tempo C rispetto a B per livello\n03 · %+.2f%%     04 · %+.2f%%     36 · %+.2f%%\n"+
                 "Uscite uguali · 384/384 coppie\n"+
                 "Misura limitata alle tre proiezioni. Nessuna stima del risparmio in chat.",
                 median(b,TOKENS)/1000,median(c,TOKENS)/1000,median(ratio,TOKENS),wins,
@@ -156,7 +156,7 @@ final class PairedTest {
                 active.sample(battery,false);
             }
             AcceleratorTest.check(stop);
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.19 · B/C sugli stessi ingressi\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.21 · B/C sugli stessi ingressi\n")
                 .append("CPU 5 thread · cache 512 · LoRA ed enn spenti\n")
                 .append(trace.report(begin,end,engine.counters(),from,thermal.getAsInt()))
                 .append("\nEnergia telefono · ").append(meter.report())
@@ -166,7 +166,7 @@ final class PairedTest {
             progress.accept("Copia delle tre matrici e rilascio del modello");
             engine.detachReplay();
             report.append("\n\nGGUF rilasciato · B Tutti e C Attivi, stessi pesi INT8\n")
-                .append("Ordine dei gruppi da T8 e T16. Ingressi T17–T32.\n")
+                .append("C salta le quartine nulle iniziali e legge il resto in sequenza.\nOrdine dei gruppi da T1–T16. Ingressi T17–T32.\n")
                 .append("4 serie per ingresso · BCCB e CBBC · meno tempo è meglio.\n")
                 .append("Preparazione pesi e riscaldamento esclusi.");
             Layer[] layers=new Layer[LAYERS.length];

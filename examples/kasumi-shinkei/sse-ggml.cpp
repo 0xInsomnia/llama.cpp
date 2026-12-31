@@ -13,7 +13,9 @@ void require_shape(ggml_tensor * x, int d0, int d1 = 1, int d2 = 1, int d3 = 1) 
 }
 } // namespace
 
-result build_step(ggml_context * ctx, const inputs & in) {
+void update_active(ggml_tensor *, int, int, void *);
+
+result build_step(ggml_context * ctx, const inputs & in, bool direct) {
     require_shape(in.q, D, H, 2);
     require_shape(in.k, D, H, 2);
     require_shape(in.v, D, H);
@@ -58,18 +60,32 @@ result build_step(ggml_context * ctx, const inputs & in) {
         auto * rms = ggml_rms_norm(ctx, weighted, 1e-6f / D);
         return ggml_scale(ctx, rms, 1.0f / std::sqrt(float(D)));
     };
-    auto * all = ggml_reshape_2d(ctx, in.state, B, 5);
-    auto * selected = ggml_reshape_4d(ctx, ggml_get_rows(ctx, all, banks), D, D, H, active);
-    auto * v = ggml_repeat_4d(ctx, in.v, D, H, 1, active);
-    auto * packed = ggml_gated_delta_net_ext(ctx, normalized(in.q), normalized(in.k), v,
-            pack(in.g, 1), pack(in.beta, 1), selected, nullptr, nullptr, nullptr, nullptr, false);
-
-    // GDN packs all three outputs first, then three transposed state banks.
-    // Keep that native layout across tokens to avoid full-state transposes.
-    auto * out = ggml_view_2d(ctx, packed, D, H, D * sizeof(float), 0);
-    for (int i = 1; i < active; ++i) {
-        auto * part = ggml_view_2d(ctx, packed, D, H, D * sizeof(float), i * N * sizeof(float));
-        out = ggml_add(ctx, out, part);
+    auto * q=normalized(in.q);
+    auto * k=normalized(in.k);
+    auto * all=ggml_reshape_2d(ctx,in.state,B,5);
+    ggml_tensor * packed;
+    const bool inplace=direct && in.state->type==GGML_TYPE_F32;
+    if (inplace) {
+        ggml_tensor * args[]={q,k,in.v,in.g,in.beta,banks,in.state};
+        packed=ggml_custom_4d(ctx,GGML_TYPE_F32,D,H,active,1,args,7,
+                              update_active,GGML_N_TASKS_MAX,nullptr);
+    } else {
+        auto * selected=ggml_reshape_4d(ctx,ggml_get_rows(ctx,all,banks),D,D,H,active);
+        auto * v=ggml_repeat_4d(ctx,in.v,D,H,1,active);
+        packed=ggml_gated_delta_net_ext(ctx,q,k,v,pack(in.g,1),pack(in.beta,1),
+                selected,nullptr,nullptr,nullptr,nullptr,false);
+    }
+    auto * out=ggml_view_2d(ctx,packed,D,H,D*sizeof(float),0);
+    for (int i=1;i<active;++i) {
+        auto * part=ggml_view_2d(ctx,packed,D,H,D*sizeof(float),i*N*sizeof(float));
+        out=ggml_add(ctx,out,part);
+    }
+    if (inplace) {
+        // Link the updated view to the writer even when the caller expands
+        // state first. This also serializes successive prefill tokens.
+        auto * updated=ggml_map_custom2_inplace(ctx,in.state,packed,
+            [](ggml_tensor *,const ggml_tensor *,const ggml_tensor *,int,int,void *){},1,nullptr);
+        return {out,updated,banks};
     }
     auto * next = ggml_view_2d(ctx, packed, B, active, B * sizeof(float), active * N * sizeof(float));
     auto * updated = ggml_set_rows(ctx, all, next, banks);

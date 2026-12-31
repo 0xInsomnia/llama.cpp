@@ -9,6 +9,8 @@ if(NOT TARGET ggml-cpu OR GGML_BACKEND_DL)
     message(FATAL_ERROR "Use -DGGML_CPU=ON -DGGML_BACKEND_DL=OFF for the Shinkei CPU check")
 endif()
 
+# Compile the local active-bank kernel with the same vector helpers as GDN.
+target_sources(ggml-cpu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/active-banks.cpp")
 add_library(shinkei-ggml STATIC sse-ggml.cpp hybrid.cpp)
 target_compile_features(shinkei-ggml PUBLIC cxx_std_17)
 target_link_libraries(shinkei-ggml PUBLIC ggml::ggml)
@@ -20,6 +22,9 @@ add_test(NAME shinkei-ggml-parity COMMAND shinkei-check)
 
 # Host-only fixture uses binary pipes and materializes a full FP32 layer.
 if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(shinkei-active check-active.cpp)
+    target_link_libraries(shinkei-active PRIVATE shinkei-ggml)
+    add_test(NAME shinkei-active-parity COMMAND shinkei-active)
     add_executable(shinkei-spikes check-spikes.cpp)
     target_link_libraries(shinkei-spikes PRIVATE shinkei-ggml)
     add_test(NAME shinkei-spikes COMMAND shinkei-spikes)
