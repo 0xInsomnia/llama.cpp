@@ -1,0 +1,17 @@
+layer,selected,set,order,steps,omitted,empty256,tail256,ideal256
+2,1,fit,original,16,78487,144,104,298
+2,1,fit,learned,16,78487,261,261,298
+2,1,eval,original,96,427396,566,364,1622
+2,1,eval,learned,96,427396,1426,1420,1622
+3,1,fit,original,16,90839,0,0,346
+3,1,fit,learned,16,90839,304,304,346
+3,1,eval,original,96,528083,0,0,2013
+3,1,eval,learned,96,528083,1769,1764,2013
+4,1,fit,original,16,66344,0,0,251
+4,1,fit,learned,16,66344,99,98,251
+4,1,eval,original,96,367540,0,0,1386
+4,1,eval,learned,96,367540,515,515,1386
+36,0,fit,original,16,41775,0,0,155
+36,0,fit,learned,16,41775,2,2,155
+36,0,eval,original,96,326567,0,0,1222
+36,0,eval,learned,96,326567,0,0,1222

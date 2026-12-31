@@ -25,6 +25,9 @@ inventory, Q4_K sensitivity and greedy vocabulary shortlisting.
 [FFN gating study](GATE.md) · Selective up-projection rows, trailing zero
 blocks and short versus longer greedy continuations on the host.
 
+[FFN channel layout study](LAYOUT.md) · Physical channel reordering,
+paired Q6_K and INT8 measurements, live decoding and Fast answers.
+
 ## Android 0.23 · Shinkei Lab
 
 Version code 26 supports two installation paths. Use
