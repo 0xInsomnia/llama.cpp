@@ -16,6 +16,9 @@ profile. The rest of llama.cpp is unchanged.
 [Temporal reuse study](TEMPORAL.md) · Host-only measurements of repeated
 INT8 values, exact updates and threshold approximations on Think 5B.
 
+[Threshold pruning study](PRUNING.md) · Free generation, held-out token
+probabilities and isolated timings at layers 3 and 4.
+
 ## Android 0.23 · Shinkei Lab
 
 Version code 26 supports two installation paths. Use
