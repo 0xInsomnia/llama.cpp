@@ -71,9 +71,6 @@ final class Engine implements AutoCloseable {
     }
     private static native long[] stripeInfo(long ptr,boolean pack);
     long[] stripes(boolean pack) { return stripeInfo(handle,pack); }
-    int calibrate(int[] prompt,Listener listener) {
-        return guarded(handle,prompt,16,false,true,0,null,listener,0);
-    }
     int stripePass(int[] prompt,int mode,int[] baseline,Listener listener) {
         if (mode<0 || mode>2) throw new IllegalArgumentException();
         return guarded(handle,prompt,32,false,false,mode==0 ? 0 : mode+1,baseline,listener,0);

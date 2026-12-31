@@ -57,7 +57,7 @@ if hashlib.sha256(raw).hexdigest() != "b12a8fef70b1da4e8b507d4bca37b4144215546c3
 PYLORA
 fi
 native="$work/lib/arm64-v8a/libshinkei.so"
-# 0.22 requires compact state, the paired and live CPU comparisons, full FFN and driver probes.
+# 0.23 requires compact state, the paired and live CPU comparisons, full FFN and driver probes.
 strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 "$strip" --strip-unneeded "$1" -o "$native"
 "${strip%/*}/llvm-nm" -D --defined-only "$native" > "$work/symbols"

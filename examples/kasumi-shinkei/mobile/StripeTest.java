@@ -14,7 +14,7 @@ final class StripeTest {
     }
     private static final String[] LABEL={"A1","B1","C1","C2","B2","A2"};
     private static final int[] MODE={0,1,2,2,1,0};
-    private static final int STEPS=31, GROUPS=9728/4;
+    private static final int STEPS=31, GROUPS=9728/16;
     private static final class Pass {
         final int[] ids=new int[32];
         final long[] intervals=new long[STEPS];
@@ -37,7 +37,7 @@ final class StripeTest {
                 times[15]/1e6,times[29]/1e6,times[30]/1e6,pauses,same(ids,original));
             if (firstChange!=0) text+=" · prima differenza T"+firstChange;
             if (calls!=null) {
-                text+=fmt("\nProiezioni INT8 · %d/62",calls[1]+calls[2]);
+                text+=fmt("\nProiezioni Q6_K · %d/62",calls[1]+calls[2]);
                 if (MODE[index]==2)
                     text+=fmt("\nGruppi saltati L03 / L04 · %.2f%% / %.2f%%",
                         skipped(calls[3]),skipped(calls[4]));
@@ -89,7 +89,7 @@ final class StripeTest {
             throw new IllegalStateException("Sequenza CPU incompleta");
         if (mode!=0) {
             p.calls=e.stripes(false);
-            if (p.calls.length!=5) throw new IllegalStateException("Contatori FFN non validi");
+            if (p.calls.length!=6 || p.calls[5]!=5120) throw new IllegalStateException("Contatori FFN non validi");
             for (int i=1;i<=2;i++)
                 if (p.calls[i]!=STEPS || p.calls[i+2]<0 || p.calls[i+2]>STEPS*GROUPS ||
                     (mode==1 && p.calls[i+2]!=0)) throw new IllegalStateException("Conteggio FFN incoerente");
@@ -119,7 +119,7 @@ final class StripeTest {
         double original=(p[0].total+p[5].total)/2e9;
         double candidate=(p[2].total+p[3].total)/2e9;
         text.append(fmt("\nMedia con prompt · A %.2f s · C %.2f s",original,candidate))
-            .append(fmt("\nCosto extra iniziale di C · %.2f s per calibrazione e pesi",preparation))
+            .append(fmt("\nVerifica e preparazione di C · %.3f s",preparation))
             .append(fmt("\nStima su una richiesta · C %.2f s con preparazione · %+.2f%% su A",
                 candidate+preparation,100*((candidate+preparation)/original-1)));
         int[] slow=new int[3];
@@ -127,8 +127,9 @@ final class StripeTest {
             for (long gap:p[i].intervals) if (gap>=450000000L) slow[MODE[i]]++;
         if (slow[0]+slow[1]+slow[2]>0)
             text.append(fmt("\nIntervalli ≥450 ms · A %d · B %d · C %d",slow[0],slow[1],slow[2]))
-                .append("\nI tempi includono le pause. Per isolare il salto dei gruppi usa B/C · stessi ingressi.");
+                .append("\nI tempi includono le pause. Il test B/C separato usa INT8 e non è direttamente confrontabile.");
         if (!repeat) text.append("\nAttenzione · scelte non ripetibili");
+        if (same(p[1].ids,p[0].ids)+same(p[4].ids,p[0].ids)!=64) text.append("\nAttenzione · scelte diverse da GGML");
         if (match!=64) text.append("\nAttenzione · differenze tra B e C");
         text.append("\nDue prove per modalità. La qualità delle risposte resta da misurare.");
         return text.toString();
@@ -145,29 +146,28 @@ final class StripeTest {
         try {
             guard(stop,headroom);
             int[] prompt=bpe.prompt("quanto fa 4+4",false);
-            int[] calibration=bpe.prompt("Conta da 1 a 30.",false);
             progress.accept("Apertura · CPU a 5 thread");
             engine.open(fd,5,false,512,true);
             engine.preferFast(false);
             engine.useThreads(5);
             guard(stop,headroom);
-            progress.accept("Riscaldamento e calibrazione · 16 token");
-            long begin=System.nanoTime();
-            engine.calibrate(calibration,(id,pos)->!stop.getAsBoolean());
+            progress.accept("Riscaldamento CPU");
+            engine.warmUp(prompt,(id,pos)->!stop.getAsBoolean());
             guard(stop,headroom);
+            progress.accept("Verifica bit per bit · livelli 3 e 4");
             long start=System.nanoTime();
-            progress.accept("Preparazione INT8 · livelli 3 e 4");
             long[] info=engine.stripes(true);
             double setup=(System.nanoTime()-start)/1e9;
-            if (info.length!=5 || info[0]!=2L*76*20*(128*128+4))
-                throw new IllegalStateException("Dimensione pesi FFN inattesa");
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.22 · Generazione A/B/C · CPU 5 thread\n")
-                .append("A · Originale Q6_K sulle due proiezioni FFN\nB · INT8 Tutti\nC · INT8 · salta le quartine nulle iniziali\n")
+            if (info.length!=6 || info[5]!=5120 || info[0]<=0 || info[0]>32768)
+                throw new IllegalStateException("Verifica Q6_K incompleta");
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.23 · Q6_K diretto · CPU 5 thread\n")
+                .append("A · GGML originale\nB · Q6_K tutti i gruppi\nC · Q6_K salta i gruppi di 16 zeri\n")
                 .append("Livelli 3 e 4 · cache 512 · LoRA ed enn spenti\n")
                 .append("Stessi ingressi di A1. Prompt e T1 originali. Modifiche solo a T2–T32.\n")
-                .append(fmt("Ordine da 16 token di un altro prompt · %.2f s · pesi e scale %.2f MiB · preparazione %.2f s\n",
-                        (start-begin)/1e9,info[0]/1048576.,setup))
-                .append("Energia e fault includono il prompt. Calibrazione e pesi esclusi dai tempi per passaggio.");
+                .append(fmt("Controllo iniziale · %d/5120 risultati identici bit per bit a GGML\n",info[5]))
+                .append(fmt("Pesi letti dal GGUF · piani e ingressi %.2f KiB · verifica e preparazione %.3f s\n",
+                        info[0]/1024.,setup))
+                .append("Energia e fault includono il prompt. Riscaldamento e verifica esclusi dai tempi per passaggio.");
             checkpoint.accept(report.toString());
             Pass[] p=new Pass[LABEL.length];
             for (int i=0;i<p.length;i++) {
@@ -176,7 +176,7 @@ final class StripeTest {
                 report.append("\n\n").append(p[i].report(i,p[0].ids));
                 checkpoint.accept(report.toString());
             }
-            String summary=compare(p,(start-begin)/1e9+setup);
+            String summary=compare(p,setup);
             return new LayerTest.Result(summary,report+"\n\n"+summary);
         } finally {
             engine.close();

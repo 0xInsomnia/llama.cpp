@@ -1,5 +1,6 @@
 #pragma once
-#include "paired-ffn.h"
+#include "layer-probe.h"
+#include "q6-events.h"
 
 namespace shinkei::lab {
 
@@ -10,32 +11,27 @@ namespace shinkei::lab {
 struct stripe_decode {
     static constexpr int selected[]={2,3};
     struct stage {
-        std::unique_ptr<ffn_lab> job;
-        int path=2, calls=0, silent=0;
-        bool failed=false;
+        q6_events job;
+        const uint8_t * weights=nullptr;
+        size_t stride=0;
+        const std::atomic<bool> * stop=nullptr;
+        int path=1, calls=0, silent=0;
         float marker=0;
 
         static void prepare(ggml_tensor * dst,int ith,int,void * user) noexcept {
             if (ith!=0) return;
             auto & s=*static_cast<stage *>(user);
-            try {
-                auto & job=*s.job;
-                job.prepare_input(static_cast<const float *>(dst->src[0]->data),s.path);
-                ++s.calls;
-                for (const auto & list:job.lists) s.silent+=tile/4-list.count;
-            } catch (...) {
-                // A worker must never unwind through ggml's C thread pool.
-                s.failed=true;
-            }
+            s.silent+=s.job.prepare(static_cast<const float *>(dst->src[0]->data),s.path==2);
+            ++s.calls;
         }
         static void apply(ggml_tensor * dst,int ith,int nth,void * user) noexcept {
-            auto & s=*static_cast<stage *>(user);
-            // The CPU executor has a barrier between prepare and apply.
-            if (s.failed) {
-                if (!ith) std::fill_n(static_cast<float *>(dst->data),width,0.f);
-                return;
+            // The GGML node boundary publishes one plan for all output rows.
+            const auto & s=*static_cast<const stage *>(user);
+            auto * out=static_cast<float *>(dst->data);
+            for (int i=width*ith/nth;i<width*(ith+1)/nth;i++) {
+                if (s.stop->load(std::memory_order_relaxed)) return;
+                out[i]=s.job.project(s.weights+i*s.stride);
             }
-            ffn_lab::worker(dst,nullptr,ith,nth,s.job.get());
         }
     };
     std::array<stage,2> stages;
@@ -44,10 +40,11 @@ struct stripe_decode {
     ggml_cplan plan{};
     std::vector<uint8_t> work;
     size_t bytes=0;
+    int verified=0;
 
-    stripe_decode(ggml_cgraph * body,layer_probe & probe,const paired_inputs & calibration,const std::atomic<bool> & stop) {
+    stripe_decode(ggml_cgraph * body,layer_probe & probe,const std::atomic<bool> & stop) {
         const int n=ggml_graph_n_nodes(body);
-        if (calibration.calibrated!=16 || calibration.filled!=0 || !ctx || n<3 || n>16384) throw std::runtime_error("Grafo CPU non disponibile");
+        if (!ctx || n<3 || n>16384) throw std::runtime_error("Grafo CPU non disponibile");
         graph=ggml_new_graph_custom(ctx.get(),n+3,false);
         size_t found=0;
         for (int i=0;i<n;++i) {
@@ -62,10 +59,18 @@ struct stripe_decode {
                 op->type!=GGML_TYPE_F32 || ggml_nelements(op)!=width || !ggml_is_contiguous(op) ||
                 !(op->flags&GGML_TENSOR_FLAG_COMPUTE))
                 throw std::runtime_error("Destinazione FFN incompatibile");
-            auto order=calibration.orders(selected[found]);
+            static_assert(intermediate==q6_events::columns);
             auto & s=stages[found++];
-            s.job=std::make_unique<ffn_lab>(record,stop,order.data(),false);
-            bytes+=s.job->stripes.size()*sizeof(event_stripes)+s.job->weight_scale.size()*sizeof(float);
+            auto * w=record.weight;
+            if (!w->data || w->type!=GGML_TYPE_Q6_K || !ggml_is_contiguous(w) ||
+                w->ne[0]!=intermediate || w->ne[1]!=width ||
+                w->nb[1]!=ggml_row_size(GGML_TYPE_Q6_K,intermediate) ||
+                ggml_get_type_traits_cpu(w->type)->vec_dot_type!=GGML_TYPE_Q8_K)
+                throw std::runtime_error("Matrice Q6_K incompatibile");
+            s.weights=static_cast<const uint8_t *>(w->data);
+            s.stride=w->nb[1];
+            s.stop=&stop;
+            bytes+=s.job.bytes();
             auto add=[&](ggml_custom_op_t fn,ggml_tensor * src,int count,void * data) {
                 auto * node=ggml_custom_4d(ctx.get(),GGML_TYPE_F32,count,1,1,1,&src,1,
                                          fn,GGML_N_TASKS_MAX,&s);
@@ -79,13 +84,28 @@ struct stripe_decode {
         }
         if (found!=stages.size()) throw std::runtime_error("Proiezioni FFN mancanti");
     }
+    void verify_warmup(const layer_probe & probe) {
+        verified=0;
+        for (size_t j=0;j<stages.size();j++) {
+            auto & s=stages[j];
+            const auto * a=static_cast<const float *>(probe.records.at(selected[j]).input->data);
+            s.job.prepare(a,true);
+            for (int i=0;i<width;i++) {
+                if (s.stop->load(std::memory_order_relaxed)) throw std::runtime_error("Interrotto");
+                const auto * w=s.weights+i*s.stride;
+                const float ref=s.job.reference(w), value=s.job.project(w);
+                if (!std::isfinite(ref) || std::memcmp(&ref,&value,sizeof(float)))
+                    throw std::runtime_error("Q6_K diverso da GGML sul dispositivo. Prova interrotta");
+                ++verified;
+            }
+        }
+    }
     void start(int mode,int threads,ggml_threadpool_t pool,const ggml_cplan & base) {
-        if ((mode!=1 && mode!=2) || threads!=5 || !pool)
+        if (verified!=2*width || (mode!=1 && mode!=2) || threads!=5 || !pool)
             throw std::runtime_error("Profilo FFN non valido");
         for (auto & s:stages) {
-            s.path=mode+1;
+            s.path=mode;
             s.calls=s.silent=0;
-            s.failed=false;
         }
         plan=ggml_graph_plan(graph,threads,pool);
         work.resize(plan.work_size);
@@ -97,7 +117,7 @@ struct stripe_decode {
         if (ggml_graph_compute(graph,&plan)!=GGML_STATUS_SUCCESS)
             throw std::runtime_error("Calcolo FFN interrotto");
         for (const auto & s:stages)
-            if (s.failed || s.calls!=step || s.job->next.load()<ffn_lab::rows)
+            if (s.calls!=step || s.stop->load(std::memory_order_relaxed))
                 throw std::runtime_error("Passaggio FFN incompleto");
     }
 };

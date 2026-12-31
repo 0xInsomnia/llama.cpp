@@ -20,7 +20,7 @@ public final class CheckStripe {
             catch (IllegalStateException expected) {}
             try { e.stripePass(prompt,1,new int[32],(t,s)->true); throw new AssertionError(); }
             catch (IllegalStateException expected) {}
-            e.calibrate(prompt,(id,pos)->id<0);
+            e.warmUp(prompt,(id,pos)->false);
             try { e.stripes(true); throw new AssertionError(); }
             catch (IllegalStateException expected) {}
             e.close();
@@ -39,10 +39,10 @@ public final class CheckStripe {
             expect(!e.ready(5) && last[0].contains("A2 · ") && result.full.startsWith(last[0]));
             expect(result.full.split("62/62",-1).length==5);
             expect(result.full.contains("L03 / L04") && !result.full.contains("L18"));
-            expect(result.summary.contains("con preparazione") && result.full.contains("47,51 MiB"));
+            expect(result.summary.contains("con preparazione") && result.full.contains("5120/5120") && !result.full.contains("calibrazione"));
             expect(result.full.split("Gruppi saltati",-1).length==3);
             expect(result.full.split("Energia telefono · n.d.",-1).length==7);
-            expect(result.summary.contains("Scelte uguali B e C · 64/64") && !result.summary.contains("Attenzione"));
+            expect(result.summary.contains("Scelte uguali B e A1 · 64/64") && result.summary.contains("Scelte uguali B e C · 64/64") && !result.summary.contains("Attenzione"));
             System.out.println("PASS: fixed inputs, isolation, interrupted B, six complete runs, matched B/C");
         }
     }

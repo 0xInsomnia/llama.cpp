@@ -992,23 +992,26 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_stripeInfo
     auto * d=reinterpret_cast<engine *>(ptr);
     try {
         if (!d || !d->probe || d->adapter || d->mixed || d->backend!="CPU" || d->interrupted.load() ||
-            d->active!=5 || d->maximum!=5 || d->capacity!=512 || (pack && (d->stripes || d->captured!=2 || !d->pairs)))
-            throw std::runtime_error("Richiesta calibrazione FFN non valida");
+            d->active!=5 || d->maximum!=5 || d->capacity!=512 || (pack && (d->stripes || d->processed.empty() || d->projections!=1 || d->pairs)))
+            throw std::runtime_error("Riscaldamento Q6_K non valido");
         if (pack) {
-            d->stripes=std::make_unique<lab::stripe_decode>(d->graph,*d->probe,*d->pairs,d->interrupted);
-            d->pairs.reset();
+            auto schedule=std::make_unique<lab::stripe_decode>(d->graph,*d->probe,d->interrupted);
+            // Never enable the graph on a CPU with a different reduction order.
+            schedule->verify_warmup(*d->probe);
+            d->stripes=std::move(schedule);
             d->processed.clear();
             d->captured=0;
         }
-        if (!d->stripes) throw std::runtime_error("Pesi FFN non pronti");
-        jlong v[5]={static_cast<jlong>(d->stripes->bytes)};
+        if (!d->stripes) throw std::runtime_error("Grafo Q6_K non pronto");
+        jlong v[6]={static_cast<jlong>(d->stripes->bytes)};
+        v[5]=d->stripes->verified;
         for (int i=0;i<2;i++) {
             const auto & stage=d->stripes->stages[i];
             v[1+i]=stage.calls;
             v[3+i]=stage.silent;
         }
-        auto out=env->NewLongArray(5);
-        if (out) env->SetLongArrayRegion(out,0,5,v);
+        auto out=env->NewLongArray(6);
+        if (out) env->SetLongArrayRegion(out,0,6,v);
         return out;
     } catch (const std::exception & e) {
         fail(env,e.what());
@@ -1043,10 +1046,10 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
             for (int id:replay) if (id<0 || id>=vocab) throw std::runtime_error("Riferimento non valido");
         }
         decoder->interrupted.store(false,std::memory_order_relaxed);
-        decoder->collect=collect && !reuse && (limit==32 || limit==128 || (limit==16 && decoder->probe));
+        decoder->collect=collect && !reuse && (limit==32 || limit==128);
         decoder->captured=0;
         decoder->pairs.reset();
-        if (pair_capture || (decoder->collect && limit==16 && decoder->probe)) decoder->pairs=std::make_unique<lab::paired_inputs>();
+        if (pair_capture) decoder->pairs=std::make_unique<lab::paired_inputs>();
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);
         env->GetIntArrayRegion(ids, 0, count, tokens.data());
