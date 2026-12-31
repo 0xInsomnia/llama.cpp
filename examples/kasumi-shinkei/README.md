@@ -13,6 +13,9 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
+[Temporal reuse study](TEMPORAL.md) · Host-only measurements of repeated
+INT8 values, exact updates and threshold approximations on Think 5B.
+
 ## Android 0.23 · Shinkei Lab
 
 Version code 26 supports two installation paths. Use
