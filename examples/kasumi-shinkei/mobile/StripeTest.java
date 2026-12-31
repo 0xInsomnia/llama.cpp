@@ -37,10 +37,10 @@ final class StripeTest {
                 times[15]/1e6,times[29]/1e6,times[30]/1e6,pauses,same(ids,original));
             if (firstChange!=0) text+=" · prima differenza T"+firstChange;
             if (calls!=null) {
-                text+=fmt("\nProiezioni INT8 · %d/93",calls[1]+calls[2]+calls[3]);
+                text+=fmt("\nProiezioni INT8 · %d/62",calls[1]+calls[2]);
                 if (MODE[index]==2)
-                    text+=fmt("\nGruppi saltati L03 / L18 / L36 · %.2f%% / %.2f%% / %.2f%%",
-                        skipped(calls[4]),skipped(calls[5]),skipped(calls[6]));
+                    text+=fmt("\nGruppi saltati L03 / L04 · %.2f%% / %.2f%%",
+                        skipped(calls[3]),skipped(calls[4]));
             }
             return text+"\nEnergia telefono · "+energy;
         }
@@ -89,9 +89,10 @@ final class StripeTest {
             throw new IllegalStateException("Sequenza CPU incompleta");
         if (mode!=0) {
             p.calls=e.stripes(false);
-            for (int i=1;i<=3;i++)
-                if (p.calls[i]!=STEPS || p.calls[i+3]<0 || p.calls[i+3]>STEPS*GROUPS ||
-                    (mode==1 && p.calls[i+3]!=0)) throw new IllegalStateException("Conteggio FFN incoerente");
+            if (p.calls.length!=5) throw new IllegalStateException("Contatori FFN non validi");
+            for (int i=1;i<=2;i++)
+                if (p.calls[i]!=STEPS || p.calls[i+2]<0 || p.calls[i+2]>STEPS*GROUPS ||
+                    (mode==1 && p.calls[i+2]!=0)) throw new IllegalStateException("Conteggio FFN incoerente");
         }
         return p;
     }
@@ -102,7 +103,7 @@ final class StripeTest {
                 100*((b+(double)b2)/(a+(double)a2)-1),wins);
     }
 
-    private static String compare(Pass[] p) {
+    private static String compare(Pass[] p,double preparation) {
         int match=same(p[1].ids,p[2].ids)+same(p[4].ids,p[3].ids);
         boolean repeat=true;
         for (int i=0;i<3;i++) repeat&=Arrays.equals(p[i].ids,p[5-i].ids);
@@ -115,6 +116,12 @@ final class StripeTest {
             .append(delta("C / A",p[0].elapsed,p[2].elapsed,p[5].elapsed,p[3].elapsed))
             .append(fmt("\nScelte uguali B e C · %d/64",match))
             .append(fmt("\nScelte uguali B e A1 · %d/64",same(p[1].ids,p[0].ids)+same(p[4].ids,p[0].ids)));
+        double original=(p[0].total+p[5].total)/2e9;
+        double candidate=(p[2].total+p[3].total)/2e9;
+        text.append(fmt("\nMedia con prompt · A %.2f s · C %.2f s",original,candidate))
+            .append(fmt("\nCosto extra iniziale di C · %.2f s per calibrazione e pesi",preparation))
+            .append(fmt("\nStima su una richiesta · C %.2f s con preparazione · %+.2f%% su A",
+                candidate+preparation,100*((candidate+preparation)/original-1)));
         int[] slow=new int[3];
         for (int i=0;i<p.length;i++)
             for (long gap:p[i].intervals) if (gap>=450000000L) slow[MODE[i]]++;
@@ -149,16 +156,18 @@ final class StripeTest {
             engine.calibrate(calibration,(id,pos)->!stop.getAsBoolean());
             guard(stop,headroom);
             long start=System.nanoTime();
-            progress.accept("Preparazione INT8 · livelli 3, 18 e 36");
+            progress.accept("Preparazione INT8 · livelli 3 e 4");
             long[] info=engine.stripes(true);
             double setup=(System.nanoTime()-start)/1e9;
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.21 · Generazione A/B/C · CPU 5 thread\n")
-                .append("A · Originale Q6_K sulle tre proiezioni FFN\nB · INT8 Tutti\nC · INT8 Attivi · almeno 4 gruppi nulli su 32 per blocco\n")
-                .append("Livelli 3, 18 e 36 · cache 512 · LoRA ed enn spenti\n")
+            if (info.length!=5 || info[0]!=2L*76*20*(128*128+4))
+                throw new IllegalStateException("Dimensione pesi FFN inattesa");
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.22 · Generazione A/B/C · CPU 5 thread\n")
+                .append("A · Originale Q6_K sulle due proiezioni FFN\nB · INT8 Tutti\nC · INT8 · salta le quartine nulle iniziali\n")
+                .append("Livelli 3 e 4 · cache 512 · LoRA ed enn spenti\n")
                 .append("Stessi ingressi di A1. Prompt e T1 originali. Modifiche solo a T2–T32.\n")
-                .append(fmt("Calibrazione separata %.2f s · pesi e scale %.2f MiB · preparazione %.2f s\n",
+                .append(fmt("Ordine da 16 token di un altro prompt · %.2f s · pesi e scale %.2f MiB · preparazione %.2f s\n",
                         (start-begin)/1e9,info[0]/1048576.,setup))
-                .append("Energia e fault includono il prompt. Calibrazione e preparazione escluse.");
+                .append("Energia e fault includono il prompt. Calibrazione e pesi esclusi dai tempi per passaggio.");
             checkpoint.accept(report.toString());
             Pass[] p=new Pass[LABEL.length];
             for (int i=0;i<p.length;i++) {
@@ -167,7 +176,7 @@ final class StripeTest {
                 report.append("\n\n").append(p[i].report(i,p[0].ids));
                 checkpoint.accept(report.toString());
             }
-            String summary=compare(p);
+            String summary=compare(p,(start-begin)/1e9+setup);
             return new LayerTest.Result(summary,report+"\n\n"+summary);
         } finally {
             engine.close();

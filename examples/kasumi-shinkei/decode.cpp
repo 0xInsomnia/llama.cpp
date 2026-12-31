@@ -687,7 +687,8 @@ struct replay_data {
     std::array<saved,3> data;
     std::atomic<bool> interrupted{false};
     std::unique_ptr<ggml_threadpool,decltype(&ggml_threadpool_free)> pool{nullptr,ggml_threadpool_free};
-    const int * selected=lab::stripe_decode::selected;
+    static constexpr int matrix_layers[]={2,17,35};
+    const int * selected=matrix_layers;
     std::unique_ptr<lab::paired_inputs> pairs;
     explicit replay_data(engine & e) {
         if (e.pairs) selected=lab::paired_inputs::selected;
@@ -991,22 +992,23 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_stripeInfo
     auto * d=reinterpret_cast<engine *>(ptr);
     try {
         if (!d || !d->probe || d->adapter || d->mixed || d->backend!="CPU" || d->interrupted.load() ||
-            d->active!=5 || d->maximum!=5 || d->capacity!=512 || (pack && (d->stripes || d->captured!=2)))
+            d->active!=5 || d->maximum!=5 || d->capacity!=512 || (pack && (d->stripes || d->captured!=2 || !d->pairs)))
             throw std::runtime_error("Richiesta calibrazione FFN non valida");
         if (pack) {
-            d->stripes=std::make_unique<lab::stripe_decode>(d->graph,*d->probe,d->interrupted);
+            d->stripes=std::make_unique<lab::stripe_decode>(d->graph,*d->probe,*d->pairs,d->interrupted);
+            d->pairs.reset();
             d->processed.clear();
             d->captured=0;
         }
         if (!d->stripes) throw std::runtime_error("Pesi FFN non pronti");
-        jlong v[7]={static_cast<jlong>(d->stripes->bytes)};
-        for (int i=0;i<3;i++) {
+        jlong v[5]={static_cast<jlong>(d->stripes->bytes)};
+        for (int i=0;i<2;i++) {
             const auto & stage=d->stripes->stages[i];
             v[1+i]=stage.calls;
-            v[4+i]=stage.silent;
+            v[3+i]=stage.silent;
         }
-        auto out=env->NewLongArray(7);
-        if (out) env->SetLongArrayRegion(out,0,7,v);
+        auto out=env->NewLongArray(5);
+        if (out) env->SetLongArrayRegion(out,0,5,v);
         return out;
     } catch (const std::exception & e) {
         fail(env,e.what());
@@ -1044,7 +1046,7 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         decoder->collect=collect && !reuse && (limit==32 || limit==128 || (limit==16 && decoder->probe));
         decoder->captured=0;
         decoder->pairs.reset();
-        if (pair_capture) decoder->pairs=std::make_unique<lab::paired_inputs>();
+        if (pair_capture || (decoder->collect && limit==16 && decoder->probe)) decoder->pairs=std::make_unique<lab::paired_inputs>();
         const auto count = env->GetArrayLength(ids);
         std::vector<jint> tokens(count);
         env->GetIntArrayRegion(ids, 0, count, tokens.data());

@@ -1,6 +1,6 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.kasumi.shinkei.lab.next" android:versionCode="24" android:versionName="0.21">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.kasumi.shinkei.lab.next" android:versionCode="25" android:versionName="0.22">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
-    <application android:label="Shinkei Lab 0.21" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar"
+    <application android:label="Shinkei Lab 0.22" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false" android:extractNativeLibs="true">
         <service android:name="it.kasumi.shinkei.ProbeService" android:process=":probe"
             android:exported="false" android:stopWithTask="true"/>

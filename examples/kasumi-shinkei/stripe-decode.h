@@ -1,14 +1,14 @@
 #pragma once
-#include "ffn-lab.h"
+#include "paired-ffn.h"
 
 namespace shinkei::lab {
 
 // A private schedule for the already allocated single-token CPU graph.
-// The three replacement nodes write into the original destinations at the
+// The two replacement nodes write into the original destinations at the
 // same point in the schedule. No graph tensor, weight or plan is patched.
 // Never pass this schedule to a graph allocator, optimizer or other backend.
 struct stripe_decode {
-    static constexpr int selected[]={2,17,35};
+    static constexpr int selected[]={2,3};
     struct stage {
         std::unique_ptr<ffn_lab> job;
         int path=2, calls=0, silent=0;
@@ -38,16 +38,16 @@ struct stripe_decode {
             ffn_lab::worker(dst,nullptr,ith,nth,s.job.get());
         }
     };
-    std::array<stage,3> stages;
+    std::array<stage,2> stages;
     std::unique_ptr<ggml_context,decltype(&ggml_free)> ctx{ggml_init({2u<<20,nullptr,true}),ggml_free};
     ggml_cgraph * graph=nullptr;
     ggml_cplan plan{};
     std::vector<uint8_t> work;
     size_t bytes=0;
 
-    stripe_decode(ggml_cgraph * body,layer_probe & probe,const std::atomic<bool> & stop) {
+    stripe_decode(ggml_cgraph * body,layer_probe & probe,const paired_inputs & calibration,const std::atomic<bool> & stop) {
         const int n=ggml_graph_n_nodes(body);
-        if (!ctx || n<3 || n>16384) throw std::runtime_error("Grafo CPU non disponibile");
+        if (calibration.calibrated!=16 || calibration.filled!=0 || !ctx || n<3 || n>16384) throw std::runtime_error("Grafo CPU non disponibile");
         graph=ggml_new_graph_custom(ctx.get(),n+3,false);
         size_t found=0;
         for (int i=0;i<n;++i) {
@@ -62,9 +62,9 @@ struct stripe_decode {
                 op->type!=GGML_TYPE_F32 || ggml_nelements(op)!=width || !ggml_is_contiguous(op) ||
                 !(op->flags&GGML_TENSOR_FLAG_COMPUTE))
                 throw std::runtime_error("Destinazione FFN incompatibile");
+            auto order=calibration.orders(selected[found]);
             auto & s=stages[found++];
-            s.job=std::make_unique<ffn_lab>(record,stop);
-            std::vector<tile_data>().swap(s.job->plain);
+            s.job=std::make_unique<ffn_lab>(record,stop,order.data(),false);
             bytes+=s.job->stripes.size()*sizeof(event_stripes)+s.job->weight_scale.size()*sizeof(float);
             auto add=[&](ggml_custom_op_t fn,ggml_tensor * src,int count,void * data) {
                 auto * node=ggml_custom_4d(ctx.get(),GGML_TYPE_F32,count,1,1,1,&src,1,

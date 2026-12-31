@@ -81,8 +81,7 @@ inline std::vector<int64_t> paired_ffn(const layer_probe::record & data,
                                       const paired_inputs::series & xs,
                                       const std::atomic<bool> & stop,ggml_threadpool_t pool,const ffn_lab::order * history=nullptr) {
     constexpr int rounds=4;
-    ffn_lab job(data,stop,history);
-    std::vector<tile_data>().swap(job.plain);
+    ffn_lab job(data,stop,history,false);
     std::unique_ptr<ggml_context,decltype(&ggml_free)> ctx(ggml_init({2u<<20,nullptr,false}),ggml_free);
     if (!ctx || !pool) throw std::runtime_error("Risorse CPU mancanti");
     auto * shape=ggml_new_tensor_1d(ctx.get(),GGML_TYPE_F32,width);

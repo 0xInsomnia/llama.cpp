@@ -13,11 +13,11 @@ profile. The rest of llama.cpp is unchanged.
   28+ with automatic or fixed CPU profiles. It declares no
   network permission. It uses the same model files as v0.1.
 
-## Android 0.21 · Shinkei Lab
+## Android 0.22 · Shinkei Lab
 
-Version code 24 supports two installation paths. Use
+Version code 25 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.20.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.21.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -82,6 +82,65 @@ held-out inputs was -25.24% at layer 3 (48 wins) and -13.04% at layer 4
 (45 wins). All 768 INT8 output pairs were equal. These are isolated
 down projections with packing excluded. The scan used the same prompts
 for layer selection, so this is not an independent generalization test.
+
+#### Full generation and original-format diagnostics in 0.22
+
+Build `mobile/tests/check-live.cpp` and `mobile/tests/check-native-groups.cpp`
+with the same host command as check-events, replacing the source and output
+names and adding `-I../../ggml/src`. Both accept token IDs on stdin. The first
+line calibrates the order. The remaining lines supply independent prompts.
+With compiled test classes and the Lab vocabulary, reproduce the inputs with
+
+```sh
+java -cp "$BUILD" it.kasumi.shinkei.CheckEventInputs vocab.bin \
+  "Conta da 1 a 30." \
+  "Come si misura un diametro interno con un alesametro?" \
+  "In una scatola ci sono 18 matite. Quante matite ci sono in 7 scatole?" \
+  "Descrivi un tramonto in montagna in cinque frasi." > live.ids
+./check-live model.gguf < live.ids > live.csv
+./check-native-groups model.gguf < live.ids > native.csv
+```
+
+The host test lets each method generate freely for 32 tokens, resetting
+state before each pass. It rotates ABCCBA, BCAACB and CABBAC across
+the prompts. In the first-change column, -1 means A has yet to run, 0
+means equal, and positive values identify the first different token.
+A five-thread x86-64 run with the portable INT8 loop and native GGML
+gave the following sums over six passes per method, excluding setup.
+
+| Method | T2–T32 total | With prompts |
+| --- | ---: | ---: |
+| A · Q6_K | 15.391 s | 26.403 s |
+| B · reordered INT8 | 15.899 s | 26.640 s |
+| C · prefix skip | 16.384 s | 27.768 s |
+
+A separate warm-up preceded 2.71 s of calibration and 0.45 s of packing.
+C omitted 30.61% and 15.12% of the quartets in layers 3 and 4. All B/C
+token sequences matched. Both INT8 paths first differed from A at T22 on
+the third prompt. This is a small, variable sample. The matched-input
+Android test run through host JNI on the arithmetic prompt showed the
+opposite timing direction (C took 6.52% less decode time than A). Neither
+result establishes a phone speedup. Standard chat keeps the original weights.
+
+The second diagnostic uses the original Q6_K down weights with their
+Q8_K activation quantizer. Within each group of 16 sharing a weight
+scale, it orders inputs by activity on the separate calibration sequence
+and tests a leading run of zero quartets. The current input determines
+which values can be skipped. For T2–T32 on all three prompts it compares
+one rotating output row per block. All 2,035,584 sampled integer sums
+matched before scaling. This does not test a fast Q6_K kernel or prove
+floating-point output equivalence. The diagnostic never feeds the sampler.
+
+| Original format | Raw zero quartets | Skippable prefix | Best possible within 16 |
+| --- | ---: | ---: | ---: |
+| Layer 3 | 12.55% | 34.68% | 41.83% |
+| Layer 4 | 8.22% | 15.91% | 20.21% |
+| All 36 down projections | 0.69% | 1.54% | 3.27% |
+
+Divide raw4, prefix4 and max4 by four times groups16. The last column
+assumes a new order for every input at zero cost. It is an upper bound
+for this grouping only. Percentage of omitted quartets is not a time
+saving. These host-only checks are not part of the Android binary.
 
 ### Memoria · GGUF
 
@@ -178,35 +237,39 @@ unplugged and the app in the foreground.
 - These isolated timings cannot establish a chat speedup, energy savings
   or answer quality. They estimate the cost of skipping on three matrices.
 
-**Generazione A/B/C · CPU · 6 × 32 token** runs six passes
+**A/B/C · impulsi L3 e L4 · 6 × 32 token** runs six passes
 through the full decoder in the isolated process. Keep the app visible and
 the phone cool and unplugged. This experiment requires the original GGUF
 and leaves the normal chat, LoRA settings and any existing cache alone.
 There is no NNAPI call or persistent weight conversion.
 
-- A uses the original graph. B uses the INT8 **Tutti** path on three FFN
-  down projections (layers 3, 18 and 36). C uses **Attivi** on those same
-  weights and skips only groups of four exact zeros after quantization.
-  This separate experiment retains the two-sample ordering and adaptive
-  index list (minimum four zero quartets), not the B/C prefix experiment.
-- A separate 16-token warm-up with a counting prompt learns the same
-  within-block ordering rule as the matrix test at T8 and T16. Packing
-  creates about 71.3 MiB of weights and scales for the three layers. The
-  temporary dense packing buffer is freed after each layer. All six timed
-  passes have these same allocations. No changes are made to the GGUF.
+- A uses the original graph. B uses reordered INT8 on only the FFN
+  down projections in layers 3 and 4. C has the same weights and skips
+  the contiguous prefix of exact zero quartets in each 128-column block.
+  Every later group is read in order. The current quantized input is
+  always checked, even if a channel was silent throughout calibration.
+- A separate 16-token counting prompt learns the same within-block history
+  ordering as the paired matrix test. The packed weights and scales for
+  both layers take 49,819,520 bytes (47.51 MiB). Preparation uses a single
+  16 KiB INT8 tile in place of a temporary 23.75 MiB INT8 copy. The FP32
+  conversion buffer remains separate. These are allocation sizes, not a
+  total RSS estimate. The GGUF remains unmodified.
 - Run A1, B1, C1, C2, B2, A2. Start each pass with a fresh recurrent state
   and KV cache. Use the same fixed arithmetic prompt as the CPU replay.
   Keep prompt processing and T1 on the original path. From T2 to T32,
   record each greedy choice and feed the A1 token at every step. This
   allows matched inputs even after different choices. There are 31 decode
-  intervals and 93 modified projections per B or C run.
+  intervals and 62 modified projections per B or C run.
 - The summary compares sums of the two decode times per method and counts
   pairwise wins within each half. Negative time changes mean faster.
   C / B includes run-to-run effects such as memory stalls. B / A also
   includes quantization and layout. The full report includes total time, first token, long gaps,
   process major faults, thermal status and available whole-phone energy
   estimates per token. Total time, faults and energy include the prompt.
-  Calibration and packing are reported separately. Interruptions retain the
+  The summary also adds the measured calibration and packing time to C's
+  mean prompt-inclusive time to estimate one request without prepared
+  weights. This excludes model open time. The common warm-up and OS cache
+  effects are not controlled. Interruptions retain the
   last completed pass. Two runs per method are exploratory. Matched decisions
   on a single short sequence do not establish answer quality or battery life.
 
@@ -414,7 +477,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.21 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.22 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -459,7 +522,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.21. It adds a short
+**Stile · Libera** is the initial chat setting in 0.22. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -855,11 +918,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.21. The packager checks the layer,
+Build a fresh native library for 0.22. The packager checks the layer,
 paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.21 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.22 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -955,7 +1018,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.21 runtime stability must be measured on the device.
+0.22 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

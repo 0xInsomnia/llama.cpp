@@ -25,8 +25,8 @@ struct ffn_lab {
     void guard() const {
         if (stop.load(std::memory_order_relaxed)) throw std::runtime_error("Interrotto");
     }
-    ffn_lab(const layer_probe::record & data,const std::atomic<bool> & flag,const order * history=nullptr)
-        : r(data),stop(flag),plain(parts*rows),stripes(parts*rows),weight_scale(parts*rows) {
+    ffn_lab(const layer_probe::record & data,const std::atomic<bool> & flag,const order * history=nullptr,bool keep_plain=true)
+        : r(data),stop(flag),plain(keep_plain ? parts*rows : 0),stripes(parts*rows),weight_scale(parts*rows) {
         suffix=history!=nullptr;
         static_assert(samples==4 && n%tile==0 && width%tile==0);
         const auto unpack=ggml_get_type_traits(r.weight->type)->to_float;
@@ -44,6 +44,7 @@ struct ffn_lab {
         }
         const auto * src=static_cast<const uint8_t *>(r.weight->data);
         std::vector<float> fp(size_t(tile)*n);
+        tile_data temporary;
         for (int t=0;t<rows;t++) {
             guard();
             for (int i=0;i<tile;i++)
@@ -54,9 +55,10 @@ struct ffn_lab {
                 for (int i=0;i<tile;i++)
                     for (int j=0;j<tile;j++) peak=std::max(peak,std::abs(fp[i*n+b*tile+j]));
                 weight_scale[k]=scale_for(peak);
+                auto & packed=keep_plain ? plain[k] : temporary;
                 for (int i=0;i<tile;i++)
-                    pack_row(fp.data()+i*n+b*tile,weight_scale[k],plain[k][i]);
-                stripes[k].pack(plain[k],perm[b]);
+                    pack_row(fp.data()+i*n+b*tile,weight_scale[k],packed[i]);
+                stripes[k].pack(packed,perm[b]);
             }
         }
     }
@@ -64,6 +66,7 @@ struct ffn_lab {
     void prepare(int s,int path) { prepare_input(r.xs.at(s).data(),path); }
     void prepare_input(const float * x,int path) {
         grouped=path>=2;
+        if (!grouped && plain.empty()) throw std::runtime_error("Matrice densa non disponibile");
         for (int b=0;b<parts;b++) {
             scales[b]=encode(x+b*tile,activations[b]);
             if (grouped) {

@@ -74,7 +74,7 @@ final class StorageTest {
                 a.thermalStart!=p[0].thermalStart) stable=false;
         }
         Pass d=p[0], e=p[p.length-1];
-        String rows="Shinkei 0.21 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
+        String rows="Shinkei 0.22 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
         if (p.length==2) return rows+"\nSolo documento. Nessun confronto con la copia.";
         Pass a=p[1], b=p[2];
         String advice=!stable ? "Temperatura variabile, elevata o non disponibile. Esito incerto." :
@@ -90,7 +90,7 @@ final class StorageTest {
         String[] labels=mirror>=0 ? new String[]{"D1","P1","P2","D2"} : new String[]{"D1","D2"};
         Pass[] passes=new Pass[labels.length];
         int[] prompt=bpe.prompt("quanto fa 4+4",false);
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.21 · Memoria GGUF · CPU 5 thread\n"+
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.22 · Memoria GGUF · CPU 5 thread\n"+
             "A originale · cache 512 · LoRA ed enn spenti\nD documento · P copia privata. Cache di sistema non svuotata.");
         for (int i=0;i<labels.length;i++) {
             String tag=labels[i]+" · "+(i+1)+"/"+labels.length;
