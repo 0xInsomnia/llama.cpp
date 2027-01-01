@@ -28,6 +28,7 @@
 #include "pulse-decode.h"
 #include "q4-cache.h"
 #include "gate-events.h"
+#include "gate-sample.h"
 #include "enn-lab.h"
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -217,6 +218,37 @@ struct engine {
         events=std::move(candidate);
         backend=sparse ? "CPU · Q4 a soglia" : "CPU · Q4 denso";
         active=0;
+    }
+    // The sample touches only one 8-column prompt block. It never generates
+    // a token, scores the output head, or leaves a reusable prefix.
+    lab::gate_sample::report sample_gates(const std::array<int,wide_batch> & tokens,
+                                         const std::function<bool(int)> & next) {
+        static_assert(wide_batch==lab::gate_sample::batch_size);
+        if (!events || !q4 || !wide.graph || maximum!=5 || requested!=5 || capacity!=128 ||
+            !processed.empty() || interrupted.load() || dirty_rows!=-1)
+            throw std::runtime_error("Campione F/G non disponibile");
+        for (int id:tokens) if (id<0 || id>=vocab) throw std::runtime_error("Token del campione non valido");
+        placement eligible(prefer_fast ? maximum : 0);
+        configure_pool(eligible.group);
+        prepare();
+        lab::gate_sample sample(wide.graph,*events);
+        for (const auto & c:caches) reset_cache(c,-1);
+        for (auto * state:states) ggml_set_zero(state);
+        for (int i=0;i<wide_batch;i++) {
+            ggml_set_i32_1d(wide.ids,i,tokens[i]);
+            prepare_token(global[i],i);
+            prepare_token(ring[i],i);
+        }
+        auto p=ggml_graph_plan(sample.capture,requested,pool.get());
+        std::vector<uint8_t> temp(p.work_size);
+        p.work_data=temp.data();
+        p.use_ref=wide.plan.use_ref;
+        p.abort_callback=plan.abort_callback;
+        p.abort_callback_data=plan.abort_callback_data;
+        dirty_rows=wide_batch;
+        if (ggml_graph_compute(sample.capture,&p)!=GGML_STATUS_SUCCESS)
+            throw std::runtime_error("Lettura del campione interrotta");
+        return sample.run(pool.get(),plan,next);
     }
     void enable_pulses(bool sparse) {
         if (pulses || mixed || stripes || probe || adapter || backend!="CPU" ||
@@ -498,7 +530,8 @@ struct engine {
     }
 
     int run(const std::vector<int> & prompt, int limit, bool reuse,
-            const std::function<bool(int,int)> & progress, const int * replay=nullptr, float strength=0, int striped=0) {
+            const std::function<bool(int,int)> & progress, const int * replay=nullptr, float strength=0, int striped=0,
+            bool force_dense=false) {
         if (prompt.empty() || limit < 1 || limit > capacity ||
             prompt.size() + limit - 1 > size_t(capacity)) {
             throw std::runtime_error("Invalid prompt or generation limit");
@@ -515,6 +548,7 @@ struct engine {
         }
 #else
         (void)striped;
+        (void)force_dense;
 #endif
         // Recurrent state cannot be rewound to a shorter prefix. Reset every
         // bank and KV slot if even one previously processed token differs.
@@ -580,7 +614,7 @@ struct engine {
 #ifdef SHINKEI_JNI
             // The sparse schedules start after T1. F and G both use
             // Q4_K weights throughout, including all prompt blocks.
-            if (events && emitted>0) events->compute(emitted);
+            if (events && !force_dense && emitted>0) events->compute(emitted);
             else if (pulses && emitted>0) pulses->compute(emitted);
             else if (striped && emitted>0) stripes->compute(emitted);
             else
@@ -731,6 +765,32 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_q4File(
         if (!env->ExceptionCheck()) fail(env,x.what());
     }
     env->ReleaseStringUTFChars(path,file);
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_sampleGates(
+        JNIEnv * env,jclass,jlong ptr,jintArray ids,jobject progress) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    try {
+        if (!d || !ids || env->GetArrayLength(ids)!=wide_batch || !progress)
+            throw std::runtime_error("Campione non valido");
+        std::array<jint,wide_batch> tokens;
+        env->GetIntArrayRegion(ids,0,wide_batch,tokens.data());
+        if (env->ExceptionCheck()) return nullptr;
+        jmethodID callback=env->GetMethodID(env->GetObjectClass(progress),"onStep","(II)Z");
+        if (!callback) return nullptr;
+        auto raw=d->sample_gates(tokens,[&](int pos) {
+            auto ok=env->CallBooleanMethod(progress,callback,pos,lab::gate_sample::positions);
+            return !env->ExceptionCheck() && ok==JNI_TRUE && !d->interrupted.load();
+        });
+        std::array<jlong,lab::gate_sample::positions*lab::gate_sample::fields> values;
+        std::copy(raw.begin(),raw.end(),values.begin());
+        auto result=env->NewLongArray(values.size());
+        if (result) env->SetLongArrayRegion(result,0,values.size(),values.data());
+        return result;
+    } catch (const std::exception & x) {
+        if (!env->ExceptionCheck()) fail(env,x.what());
+        return nullptr;
+    }
 }
 
 // Only used by the paired CPU cache test. No second decoder stays resident.
@@ -1206,13 +1266,14 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         const bool hybrid=profile==1;
         const int striped=(profile==2 || profile==3) ? profile-1 : 0;
         const bool pair_capture=profile==4;
-        const bool gate_test=profile==5;
+        const bool gate_test=profile==5 || profile==6;
         if (gate_test) {
             if (limit!=16 || !baseline || env->GetArrayLength(baseline)!=limit || collect || reuse ||
                 strength!=0 || !decoder->wide.graph || decoder->mixed || decoder->pulses || decoder->stripes ||
-                decoder->adapter || decoder->probe || decoder->capacity!=1024 || decoder->maximum!=5 ||
+                decoder->adapter || decoder->probe || decoder->capacity!=128 || decoder->maximum!=5 ||
+                !decoder->events || !decoder->q4 ||
                 decoder->requested!=5 || !decoder->processed.empty())
-                throw std::runtime_error("Confronto A/F/G non valido");
+                throw std::runtime_error("Confronto F/G non valido");
             env->GetIntArrayRegion(baseline,0,limit,replay.data());
             if (env->ExceptionCheck()) return 0;
             for (int id:replay) if (id<0 || id>=vocab) throw std::runtime_error("Token del test non valido");
@@ -1221,7 +1282,7 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
             !decoder->probe || decoder->mixed || decoder->stripes || decoder->adapter ||
             decoder->maximum!=5 || decoder->requested!=5 || decoder->capacity!=512 || decoder->backend!="CPU"))
             throw std::runtime_error("Raccolta B/C non valida");
-        if (profile<0 || profile>5 || (striped && (!baseline || !decoder->stripes || strength!=0)) ||
+        if (profile<0 || profile>6 || (striped && (!baseline || !decoder->stripes || strength!=0)) ||
             (decoder->stripes && (collect || hybrid || reuse || decoder->mixed || decoder->adapter)))
             throw std::runtime_error("Sessione FFN isolata");
         if (decoder->q4 && !gate_test && (profile || baseline || collect || strength!=0))
@@ -1263,7 +1324,7 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
             const auto more = env->CallBooleanMethod(listener, callback, id, step);
             aborted = env->ExceptionCheck() || more != JNI_TRUE;
             return !aborted;
-        }, baseline ? replay.data() : nullptr,strength,striped);
+        }, baseline ? replay.data() : nullptr,strength,striped,profile==5);
         if (!decoder->cached()) decoder->select_mixed(false);
         if (baseline) decoder->processed.clear();
         decoder->collect=false;

@@ -95,7 +95,7 @@ final class StorageTest {
                 a.thermalStart!=p[0].thermalStart) stable=false;
         }
         Pass d=p[0], e=p[p.length-1];
-        String rows="Shinkei 0.29 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
+        String rows="Shinkei 0.30 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
         if (p.length==2) return rows+"\nSolo documento. Nessun confronto con la copia.";
         Pass a=p[1], b=p[2];
         String advice=!stable ? "Temperatura variabile, elevata o non disponibile. Esito incerto." :
@@ -130,7 +130,7 @@ final class StorageTest {
                 wins(b,a) && wins(c,d) ? "0.26 più rapida in entrambe le coppie." :
                 wins(a,b) && wins(d,c) ? "0.23 più rapida in entrambe le coppie." :
                 "Nessun vantaggio netto e ripetuto.";
-        return "Shinkei 0.29 · Cache attenzione · 4 × 16 token identici · CPU 5\n"+
+        return "Shinkei 0.30 · Cache attenzione · 4 × 16 token identici · CPU 5\n"+
             row("0.23",a,d)+"\n"+row("0.26",b,c)+
             fmt("\nTempo 0.26 vs 0.23 · totale %+.1f%% · T2–T16 %+.1f%%\n",
                 (b.total()+c.total())*100.0/(a.total()+d.total())-100,
@@ -142,9 +142,9 @@ final class StorageTest {
         Pass[] passes=new Pass[labels.length];
         int[] prompt=bpe.prompt("quanto fa 4+4",false);
         StringBuilder report=new StringBuilder(window ?
-            "Shinkei Lab 0.29 · Cache attenzione · CPU 5 thread · 512 posizioni\n"+
+            "Shinkei Lab 0.30 · Cache attenzione · CPU 5 thread · 512 posizioni\n"+
             "A · metodo 0.23. D · metodo 0.26. Test breve, sotto le soglie di cambio. Stesso GGUF originale. Cache di sistema non svuotata." :
-            "Shinkei Lab 0.29 · Memoria GGUF · CPU 5 thread\n"+
+            "Shinkei Lab 0.30 · Memoria GGUF · CPU 5 thread\n"+
             "A originale · cache 512 · LoRA ed enn spenti\nD documento · P copia privata. Cache di sistema non svuotata.");
         for (int i=0;i<labels.length;i++) {
             String tag=labels[i]+" · "+(i+1)+"/"+labels.length;

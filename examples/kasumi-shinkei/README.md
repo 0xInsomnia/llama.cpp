@@ -31,11 +31,11 @@ paired Q6_K and INT8 measurements, live decoding and Fast answers.
 [Attention cache study](WINDOW.md) · In-place value updates, skipping masked
 positions, bitwise comparisons and full-model CPU measurements.
 
-## Android 0.29 · Shinkei Lab
+## Android 0.30 · Shinkei Lab
 
-Version code 32 supports two installation paths. Use
+Version code 33 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.28.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.29.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -43,6 +43,31 @@ With the flag unset the development build retains the separate
 `it.kasumi.shinkei.lab.next` ID. It can coexist with the original
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
+
+### Q4 comparison in 0.30
+
+Choose **F / G · Impulsi Q4 → Avvia**. The same test is accessible in
+**Benchmark**. The benchmark uses the GGUF source selected for chat.
+The original A control remains available separately. Its first pass can
+no longer block the paired Q4 comparison. Neither chat settings nor
+chat prompts are part of the test.
+
+1. Open a single CPU engine with five threads and 128 positions. Verify
+   the private Q4 cache once and reuse the same mapping for all passes.
+2. Run an eight-token prompt block and capture four inputs at each of
+   36 layers. Time only the up projections, with every output checked
+   against a dense result masked by the same threshold. Save a checkpoint.
+3. Run **F, G, G, F** with fixed inputs, resetting all state on each pass.
+   Measure 15 decode intervals per pass. The report lists any unusable
+   pairs separately. A single clean pair is marked uncertain.
+4. Read the last available report in **Memoria → Ultima prova F / G**.
+   A guard pause preserves completed measurements, the RAM margin,
+   resident mapping sizes when available, and token-level body and output
+   timings for a partial decode. The app does not retry automatically.
+
+See [the methods and verification notes](GATE-REPLAY.md). The shorter
+reservation only affects this fixed workload. A Fast chat still allows
+up to 512 generated tokens.
 
 ### Q4 weights and threshold events in 0.29
 
@@ -59,13 +84,8 @@ the app open while it is being built. The verified model stays in place.
 Long-press the chat profile button to remove the Q4 cache separately
 from the INT8 cache. Switching profiles releases the open engine.
 
-**Benchmark → A / F / G · 36 livelli** runs both orders on a single text,
-with identical preceding tokens for every variant. It uses the verified
-document, five CPU threads and a disposable worker process. It leaves
-chat and preferences unchanged. The individual times and omitted rows
-remain available if faults or thermal changes invalidate a comparison.
-This option and the chat profiles use the full model. **Cache leggera**
-still measures synthetic attention only.
+The former A / F / G test was replaced by the paired Q4 comparison in
+0.30. **Cache leggera** still measures synthetic attention only.
 
 ### Live INT8 events in 0.28
 
@@ -619,7 +639,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.29 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.30 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -664,7 +684,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.29. It adds a short
+**Stile · Libera** is the initial chat setting in 0.30. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -1062,11 +1082,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.29. The packager checks Q4, live pulses, wide prompts, the light and reference window, layer,
+Build a fresh native library for 0.30. The packager checks the Q4 sampler, live pulses, wide prompts, the light and reference window, layer,
 paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.29 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.30 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -1165,7 +1185,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.29 runtime stability must be measured on the device.
+0.30 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

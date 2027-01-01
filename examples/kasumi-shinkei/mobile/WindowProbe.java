@@ -34,7 +34,7 @@ final class WindowProbe {
     }
     static LayerTest.Result run(Sample sample,BooleanSupplier stop,Consumer<String> progress,
             IntSupplier thermal,IntSupplier memory,Consumer<String> checkpoint) {
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.29 · Cache leggera · CPU 5 thread\n"+
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.30 · Cache leggera · CPU 5 thread\n"+
             "Solo attenzione · dati sintetici · nessun GGUF\n"+
             "B · diretta    C · 0.25    D · 0.26 adattiva\n"+
             "Mediane in µs per posizione. Scarti calcolati sulle coppie rispetto a C.\n"+
@@ -107,7 +107,7 @@ final class WindowProbe {
             checkpoint.accept(report.toString());
         }
         String counts=fmt("Terne valide %d/%d · casi utilizzabili %d/%d",usable,n*ROUNDS,nFull+nPrefix+nCross,n);
-        String brief="Cache leggera · 0.29 · uscite identiche bit per bit\n"+counts+"\n"+
+        String brief="Cache leggera · 0.30 · uscite identiche bit per bit\n"+counts+"\n"+
             (nFull+nPrefix+nCross==0 ? "Confronto incerto. Nessuna stima." :
             "Scarti rispetto a C · mediana per caso\n"+
             group("D usa B",full,nFull,fullWins,fullPairs)+"\n"+

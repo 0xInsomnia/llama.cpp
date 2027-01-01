@@ -99,9 +99,15 @@ final class Engine implements AutoCloseable {
         guard.finish();
         return skipped;
     }
-    void gateReplay(int[] prompt,int[] target,Listener listener) {
-        if (target.length!=16) throw new IllegalArgumentException("Lunghezza prova A/F/G");
-        guarded(handle,prompt,16,false,false,5,target,listener,0);
+    private static native long[] sampleGates(long ptr,int[] firstBlock,Listener progress);
+    long[] gateSample(int[] prompt,Listener progress) {
+        if (prompt.length<8 || pulseProfile!=6 || capacity!=128) throw new IllegalStateException("Campione F/G");
+        return sampleGates(handle,java.util.Arrays.copyOf(prompt,8),progress);
+    }
+    void gateReplay(int[] prompt,int[] target,int profile,Listener listener) {
+        if (target.length!=16 || (profile!=5 && profile!=6)) throw new IllegalArgumentException("Prova F/G");
+        if (pulseProfile!=6 || capacity!=128 || handle==0) throw new IllegalStateException("Motore F/G");
+        guarded(handle,prompt,16,false,false,profile,target,listener,0);
     }
     private static native long[] stripeInfo(long ptr,boolean pack);
     long[] stripes(boolean pack) { return stripeInfo(handle,pack); }
@@ -171,12 +177,15 @@ final class Engine implements AutoCloseable {
     void openWide(int fd,int count,int slots) {
         openInternal(fd,count,false,slots,false,false,false,true);
     }
+    void openGateTest(int fd) {
+        openInternal(fd,5,false,128,false,false,false,true);
+    }
     void openWindowTest(int fd,boolean reference) {
         openInternal(fd,5,false,512,false,false,reference,false);
     }
     private void openInternal(int fd,int count,boolean vk,int slots,boolean inspect,boolean small,boolean reference,boolean useWide) {
         if (small && (vk || inspect)) throw new IllegalArgumentException("Stato ridotto solo su CPU");
-        if (slots!=512 && slots!=1024 && slots!=1536) throw new IllegalArgumentException();
+        if (slots!=512 && slots!=1024 && slots!=1536 && !(useWide && count==5 && slots==128)) throw new IllegalArgumentException();
         close();
         if (guard!=null) guard.beforeOpen();
         long next=useWide ? createWide(fd,count,slots) :

@@ -26,6 +26,20 @@ public final class CheckPressure {
         require(g.observe(1,2800000001L,8192));
         require(!g.observe(1,4000000001L,8192));
         paused(g::finish);
+        // 0.29 stopped at T3. The first slow interval here is the
+        // smallest that qualifies. Only the T3 duration/count were logged.
+        g.begin(0);
+        require(g.observe(1,1,-1));
+        require(g.observe(1,1200000001L,8192));
+        require(!g.observe(1,3469000001L,48691));
+        try { g.finish(); throw new AssertionError("T3 missing"); }
+        catch (PressureGuard.Pause p) {
+            require(p.getMessage().equals("Pausa a T3 · 2269 ms · 48691 fault maggiori"));
+        }
+        g.begin(0);
+        require(g.observe(1,1,-1));
+        require(g.observe(1,2269000001L,48691));
+        g.finish();
         g.begin(0);
         for (int i=1;i<=16;i++) require(g.observe(1,i*4200000000L,-1));
         ram[0]=767;

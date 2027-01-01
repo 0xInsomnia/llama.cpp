@@ -73,7 +73,9 @@ object retrieval and ordering. All missed the logic question, hit the
 The chat cap is still 512. A small scorecard cannot establish equivalent
 general quality.
 
-## Single-run comparison in the Android app
+## Historical comparison in the 0.29 Android app
+
+For the current F / G comparison see [0.30 replay](GATE-REPLAY.md).
 
 **Benchmark → A / F / G · 36 livelli** compares one fixed Italian text
 with 16 positions per run in A F G G F A order. It loads only one engine
@@ -125,7 +127,7 @@ work=$(mktemp -d)
 hash=$(sha256sum think.gguf | cut -d' ' -f1)
 java -cp jni it.kasumi.shinkei.CheckPulseInputs jni/vocab.bin > "$work/fast.ids"
 java -cp jni it.kasumi.shinkei.CheckPruningInputs jni/vocab.bin > "$work/fixture.ids"
-for name in build-q4 check-gate-events capture-gate; do
+for name in build-q4 check-gate-events check-gate-replay capture-gate; do
     c++ -O3 -march=native -std=c++17 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
         -I../../ggml/include -I../../ggml/src "mobile/tests/$name.cpp" \
         jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread -o "$work/$name"
@@ -141,11 +143,13 @@ with open(sys.argv[1], 'ab') as f:
 PY
 "$work/check-gate-events" think.gguf "$cache" < "$work/fast.ids" > "$work/rows.csv"
 python3 mobile/tests/summarize-events.py "$work/rows.csv"
+"$work/check-gate-replay" think.gguf "$cache" < "$work/fast.ids"
 "$work/capture-gate" think.gguf "$work/activations" < "$work/fixture.ids"
 python3 mobile/tests/calibrate-events.py "$work/activations" > "$work/cutoffs"
 cmp gate-cutoffs.inc "$work/cutoffs"
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckGateChat jni/vocab.bin "$hash" < think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckGateTest jni/vocab.bin "$work" "$hash" < think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLongQ4 jni/vocab.bin "$work" "$hash" < think.gguf
 ```
 
 With the Android build in `android`, continue in the same shell.
