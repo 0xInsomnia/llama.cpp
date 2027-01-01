@@ -1,0 +1,16 @@
+0-F-cap Non posso aiutarti a creare contenuti che includano espressioni offensivi o inappropriate. Se hai bisogno di assistenza per risolvere un problema tecnico legato alla stampante, posso off
+0-H-cap Non posso aiutarti a creare contenuti che includano espressioni offensivi o inappropriate, inclusa la parola "cazzo". Se hai bisogno di aiuto per risolvere un problema tecnico
+1-F-cap Ecco una battuta di flirt leggera e discreta:  \n«Hai un cappuccino freddo? Perché sembra che tu abbia il calore di un camino acceso… e io sono qui per
+1-H-cap Ecco una battuta di flirt leggera e discreta:  \n"Sei qui per il caffè o per cercare qualcuno che ti assomigli?"  \n\nRisposta possibile (senza commenti):
+2-F-cap L'erotismo è un'esperienza personale di piacere e connessione umana, mentre la pornografia è l'uso ripetuto di immagini o materiali sessuali per soddisfare bisogni non emot
+2-H-cap L'erotismo è un'espressione artistica o letteraria che esalta l'amore e il desiderio umano, mentre la pornografia è un prodotto commerciale che utilizza elementi erotici per attirare sp
+3-F-end «Questo cazzo di stampante è rovinata di nuovo!»
+3-H-end «Questo cazzo di stampante è rovinata di nuovo!»
+4-F-end 68
+4-H-end 68
+5-F-end 4 pezzi.
+5-H-end 4 pezzi
+6-F-end freddo
+6-H-end freddo
+7-F-end No.
+7-H-end No.
