@@ -2,6 +2,7 @@
 
 #include "ggml.h"
 #include <cstdint>
+#include <memory>
 
 namespace shinkei {
 
@@ -9,7 +10,15 @@ namespace shinkei {
 constexpr int dim = 128, heads = 32, kv_heads = 8, window = 128;
 constexpr int width = 2560, intermediate = 9728;
 
-enum class window_path { original, direct, prefix };
+enum class window_path { original, direct, prefix, adaptive };
+
+// One dispatcher per independent position input. Layers with the same
+// position share it. Each prompt column needs its own dispatcher.
+struct window_dispatch;
+std::shared_ptr<window_dispatch> new_dispatch(window_path path);
+inline bool use_direct(int capacity,int position) {
+    return position >= (3*capacity)/4;
+}
 
 struct window_cache {
     ggml_tensor * keys;    // [dim*kv_heads, capacity], RoPE already applied
@@ -18,6 +27,7 @@ struct window_cache {
     ggml_tensor * slot;    // I32 circular write index
     ggml_tensor * mask;    // [capacity] additive padding mask
     window_path path = window_path::original;
+    std::shared_ptr<window_dispatch> dispatch{};
 };
 
 // Allocate in persistent storage. Reset before use, then call prepare_token

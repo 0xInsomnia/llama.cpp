@@ -71,7 +71,7 @@ struct graph {
     }
 };
 
-inline std::array<int64_t,7> sample(int capacity,int start,int order) {
+inline std::array<int64_t,8> sample(int capacity,int start,int order) {
     if ((capacity!=128 && capacity!=512) || start<1 || start>512-steps || order<0 || order>=6)
         throw std::runtime_error("Dimensioni del test non valide");
     auto params=ggml_threadpool_params_default(workers);
@@ -79,9 +79,9 @@ inline std::array<int64_t,7> sample(int capacity,int start,int order) {
     std::unique_ptr<ggml_threadpool,decltype(&ggml_threadpool_free)> pool(ggml_threadpool_new(&params),ggml_threadpool_free);
     if (!pool) throw std::runtime_error("Gruppo CPU");
     std::array<std::unique_ptr<graph>,3> m;
-    std::array<int64_t,7> out{};
+    std::array<int64_t,8> out{};
     for (int j=0;j<3;j++) {
-        m[j]=std::make_unique<graph>(capacity,window_path(j),pool.get());
+        m[j]=std::make_unique<graph>(capacity,window_path(j+1),pool.get());
         out[6]+=m[j]->bytes();
     }
     uint32_t seed=0x9fe5a12du+start;
@@ -97,7 +97,7 @@ inline std::array<int64_t,7> sample(int capacity,int start,int order) {
             for (int j=0;j<3;j++) {
                 auto & c=m[j]->cache;
                 static_cast<float *>(c.keys->data)[slot*channels+ch]=key;
-                static_cast<float *>(c.values->data)[j==0 ? slot*channels+ch : ch*capacity+slot]=value;
+                static_cast<float *>(c.values->data)[ch*capacity+slot]=value;
             }
         }
     }
@@ -127,6 +127,7 @@ inline std::array<int64_t,7> sample(int capacity,int start,int order) {
             throw std::runtime_error("Uscite attenzione diverse. Confronto scartato");
     }
     out[6]+=inputs.size()*sizeof(float);
+    for (int i=0;i<steps;i++) if (use_direct(capacity,start+i)) ++out[7];
     return out;
 }
 } // namespace shinkei::window_probe

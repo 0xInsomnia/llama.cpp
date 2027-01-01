@@ -11,6 +11,36 @@
 #include <vector>
 
 namespace shinkei {
+
+// CPU only. The graph is idle during prepare_token(). Both kernels have
+// identical FP32 shapes, input edges, task counts and zero conversion work.
+// The extra GGML descriptors never enter the graph or allocate data.
+// Keep the original result buffer and downstream references when switching.
+struct window_dispatch {
+    struct pair { ggml_tensor * node; ggml_tensor * other; };
+    std::vector<pair> pairs;
+    bool direct=true;
+    void bind(ggml_tensor * node,ggml_tensor * other) {
+        GGML_ASSERT(direct && node->op==GGML_OP_MUL_MAT && other->op==GGML_OP_CUSTOM);
+        GGML_ASSERT(node->type==GGML_TYPE_F32 && other->type==GGML_TYPE_F32);
+        GGML_ASSERT(ggml_are_same_shape(node,other) && ggml_are_same_stride(node,other));
+        for (int i=0;i<GGML_MAX_SRC;++i) GGML_ASSERT(node->src[i]==other->src[i]);
+        for (int i=0;i<2;++i) GGML_ASSERT(node->src[i]->type==GGML_TYPE_F32);
+        pairs.push_back({node,other});
+    }
+    void select(bool full) {
+        if (direct==full) return;
+        for (auto p:pairs) {
+            std::swap(p.node->op,p.other->op);
+            std::swap(p.node->op_params,p.other->op_params);
+        }
+        direct=full;
+    }
+};
+std::shared_ptr<window_dispatch> new_dispatch(window_path path) {
+    return path==window_path::adaptive ? std::make_shared<window_dispatch>() : nullptr;
+}
+
 namespace {
 constexpr int N = dim * heads, KV = dim * kv_heads, group = heads / kv_heads;
 constexpr float eps = 1e-6f;
@@ -74,10 +104,10 @@ void write_slot(ggml_tensor * dst, const ggml_tensor *, const ggml_tensor * row,
 
 // Keys retain [token][kv head][channel] storage. Masked scores are never
 // needed, but the stock softmax still receives the full mask and row length.
-void score_prefix(ggml_tensor * dst, int ith, int nth, void *) {
+void score_prefix(ggml_tensor * dst, int ith, int nth, void * position) {
     const auto * keys = static_cast<const float *>(dst->src[0]->data);
     const auto * queries = static_cast<const float *>(dst->src[1]->data);
-    const int pos = *static_cast<const int32_t *>(dst->src[2]->data);
+    const int pos = *static_cast<const int32_t *>(static_cast<const ggml_tensor *>(position)->data);
     const int capacity = int(dst->ne[0]);
     const int end = std::min(capacity, pos+1);
     auto dot = ggml_get_type_traits_cpu(GGML_TYPE_F32)->vec_dot;
@@ -91,10 +121,10 @@ void score_prefix(ggml_tensor * dst, int ith, int nth, void *) {
 
 // Use whole SIMD chunks, including zero padding in the final chunk. For
 // odd capacities retain the full dot to keep the original scalar tail.
-void read_prefix(ggml_tensor * dst, int ith, int nth, void *) {
+void read_prefix(ggml_tensor * dst, int ith, int nth, void * position) {
     const auto * values = static_cast<const float *>(dst->src[0]->data);
     const auto * prob = static_cast<const float *>(dst->src[1]->data);
-    const int pos = *static_cast<const int32_t *>(dst->src[2]->data);
+    const int pos = *static_cast<const int32_t *>(static_cast<const ggml_tensor *>(position)->data);
     const int capacity = int(dst->src[0]->ne[0]);
     const int end = capacity%128 ? capacity : std::min(capacity, (pos/128+1)*128);
     auto dot = ggml_get_type_traits_cpu(GGML_TYPE_F32)->vec_dot;
@@ -128,7 +158,7 @@ window_cache new_cache(ggml_context * ctx, int capacity, window_path path) {
                                             ggml_new_tensor_2d(ctx, GGML_TYPE_F32, capacity, KV),
             ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1),
             ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1),
-            ggml_new_tensor_1d(ctx, GGML_TYPE_F32, capacity), path};
+            ggml_new_tensor_1d(ctx, GGML_TYPE_F32, capacity), path, new_dispatch(path)};
 }
 
 void reset_cache(const window_cache & c, int written) {
@@ -150,6 +180,7 @@ void prepare_token(const window_cache & c, int32_t position) {
     GGML_ASSERT(position >= 0);
     const int32_t capacity = int32_t(c.mask->ne[0]);
     GGML_ASSERT(capacity>0 && capacity<=4096);
+    if (c.dispatch) c.dispatch->select(use_direct(capacity,position));
     const int32_t slot = position % capacity;
     // A sliding slice of zeros followed by negative infinities covers
     // every valid mask, including a full ring. No per-token allocation.
@@ -199,17 +230,25 @@ ggml_tensor * build_window(ggml_context * ctx, const window_cache & c,
         values = ggml_reshape_3d(ctx, updated, capacity, dim, kv_heads);
     }
     auto * grouped = ggml_reshape_3d(ctx, q, dim, group, kv_heads);
-    const bool prefix = c.path == window_path::prefix;
-    ggml_tensor * ks[] = {keys, grouped, c.pos};
-    auto * scores = prefix ? ggml_custom_4d(ctx, GGML_TYPE_F32, capacity, group, kv_heads, 1,
-                                             ks, 3, score_prefix, GGML_N_TASKS_MAX, nullptr)
-                           : ggml_mul_mat(ctx, keys, grouped);
+    // pos is persistent, already an input of both rotary projections.
+    // Keep it in custom userdata so the two variants use exactly the same
+    // input edges. MUL_MAT would interpret a third source as a scale.
+    auto product = [&](ggml_tensor * a,ggml_tensor * b,ggml_custom_op_t fn) {
+        if (c.path==window_path::original || c.path==window_path::direct)
+            return ggml_mul_mat(ctx,a,b);
+        ggml_tensor * args[]={a,b};
+        auto * partial=ggml_custom_4d(ctx,GGML_TYPE_F32,a->ne[1],b->ne[1],b->ne[2],1,
+                                      args,2,fn,GGML_N_TASKS_MAX,c.pos);
+        if (c.path==window_path::prefix) return partial;
+        GGML_ASSERT(c.path==window_path::adaptive && c.dispatch);
+        auto * full=ggml_mul_mat(ctx,a,b);
+        c.dispatch->bind(full,partial);
+        return full;
+    };
+    auto * scores = product(keys,grouped,score_prefix);
     auto * mask = ggml_repeat_4d(ctx, c.mask, capacity, group, 1, 1);
     auto * prob = ggml_soft_max_ext(ctx, scores, mask, 1.0f / std::sqrt(float(dim)), 0.0f);
-    ggml_tensor * vs[] = {values, prob, c.pos};
-    auto * output = prefix ? ggml_custom_4d(ctx, GGML_TYPE_F32, dim, group, kv_heads, 1,
-                                             vs, 3, read_prefix, GGML_N_TASKS_MAX, nullptr)
-                           : ggml_mul_mat(ctx, values, prob);
+    auto * output = product(values,prob,read_prefix);
     return ggml_reshape_2d(ctx, output, dim, heads);
 }
 

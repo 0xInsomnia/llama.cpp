@@ -13,7 +13,7 @@ final class Engine implements AutoCloseable {
         boolean onStep(int token, int position);
     }
     private static native long create(int fd, int threads, boolean vulkan, int capacity, boolean inspect);
-    static native long[] sampleWindow(int capacity,int start,int order);
+    static native long[] sampleAdaptive(int capacity,int start,int order);
     private static native long createReference(int fd,int threads,int capacity);
     private static native long createCompact(int fd,int threads,int capacity);
     private boolean compact;

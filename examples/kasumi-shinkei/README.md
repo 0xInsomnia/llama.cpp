@@ -31,11 +31,11 @@ paired Q6_K and INT8 measurements, live decoding and Fast answers.
 [Attention cache study](WINDOW.md) · In-place value updates, skipping masked
 positions, bitwise comparisons and full-model CPU measurements.
 
-## Android 0.25 · Shinkei Lab
+## Android 0.26 · Shinkei Lab
 
-Version code 28 supports two installation paths. Use
+Version code 29 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.24.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.25.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -44,56 +44,51 @@ With the flag unset the development build retains the separate
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
 
+### Adaptive attention in 0.26
+
+The standard and compact chat paths use D. Each layer updates one value
+slot directly. Through the first three quarters of its window, the layer
+skips unused key positions and unused groups of 128 value positions (C).
+Above that threshold it uses the standard full GGML products (B).
+The 26 local rings and ten full windows switch independently. An absolute
+position keeps a wrapped local ring in B until reset. The original weights,
+tokenizer, adapter and FFN math remain unchanged. The threshold is an
+experimental choice. See the [adaptive replay](ADAPTIVE.md) for paired
+timings, parity checks and limitations.
+
 ### Lightweight attention comparison
 
-Select **Cache leggera · senza modello** on the main screen. This starts
-an isolated CPU test using synthetic inputs. It closes the active engine
-first, never asks the service to open a model or vocabulary, and preserves
-the conversation. The service measures all three paths from the
-[attention study](WINDOW.md) using the production attention graph.
-No automatic retry follows an interruption. This test measures one
-attention operation. It cannot determine generation speed, quality or
-the memory needed by the full model.
+Select **Cache leggera · B / C / D** on the main screen. This closes the
+active engine and runs the production attention graph with synthetic
+inputs in the isolated service. No document, vocabulary or model is
+opened for this test. The conversation is preserved. No retry follows
+an interruption.
 
-Each of the two capacities (128 and 512) uses positions starting at 16,
-120, 155 and 500. The four groups exercise a short prefix, the local ring
-boundary, a wrapped local ring and the end of the full window. Keys and
-values are finite synthetic numbers in identical logical slots for all
-three methods. Each group rotates through all six execution orders with
-five threads. A triplet uses one shared pool. The timer for each path
-covers 12 consecutive graph calls with input and result copies. Setup,
-one warm-up, comparison and reporting are excluded. The JNI call checks
-every output byte, including the warm-up. On a mismatch the trial fails.
+Twelve cases include the original eight workloads and four additional
+ones near the change of method. The CPU test uses five threads and all
+six orders of B, C and D. Each triplet shares a worker pool. The timer
+covers 12 positions including input and output copies. Setup, one
+warm-up, comparisons and reporting are excluded. The JNI check compares
+each output byte including warm-up, failing on any discrepancy.
 
-The report gives six-run medians in microseconds per position. It first
-takes the median paired percentage change from A within each case and then
-the median of those eight changes. Each completed case is checkpointed.
 The service checks memory, cancellation and thermal state around each
-triplet. The report flags major faults, unavailable readings and thermal
-changes. It does not change chat settings.
+triplet. A major fault in any method, missing readings or thermal drift
+removes that triplet from timing statistics. The report retains the
+remaining cases, excluding a case from the summary if fewer than four
+triplets survived. Every completed case is checkpointed. The case deltas
+are medians of paired changes relative to C. The summary takes medians
+separately where D uses B, remains on C or crosses the threshold.
+Differences in the C-only group measure noise and dispatch overhead.
 
-The counted buffers peaked at 17,548,928 bytes on the ARM64 diagnostic
-build. This includes the three graph arenas, backend buffers, graph scratch,
-work buffers, synthetic input and output arrays. Thread stacks, allocator
-overhead, application and OS memory are additional. A static ARM64 QEMU
-run completed all 48 triplets. The desktop JNI check also passed from an
-empty directory with stdin closed to model data and a 32 MiB Java heap.
-Native memory is separate from the Java heap. Neither test establishes
-phone performance.
-
-### Attention cache introduced in 0.24
-
-Chat writes only the current value slot in all 36 layers. It skips work
-on unseen keys and unused groups of 128 value positions. This applies to
-both FP32 and compact recurrent state. The original weights, adapter and
-tokenizer are unchanged. The experimental FFN masks stay out of chat.
+### Full model comparison
 
 To compare both versions in one install, choose **Benchmark** →
-**Cache completa · 0.23 / 0.24** → **Avvia**. The app alternates the
+**Cache completa · 0.23 / 0.26** → **Avvia**. The app alternates the
 order in two pairs of CPU runs, compares all 16 token IDs per run and
 checks thermal readings, stalls and major faults. This test runs in the
 probe process using the selected GGUF document. The pressure guard is
-unchanged. If it pauses the full comparison, an extra checkpoint records
+unchanged. This short workload stays below the adaptive threshold.
+If the guard pauses the full comparison, an extra checkpoint records
 the available memory margin, mapped model residency when readable and
 per-token timings and major faults split between layers and output. It
 includes the interrupted projection when available and suppresses speed
@@ -567,7 +562,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.25 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.26 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -612,7 +607,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.25. It adds a short
+**Stile · Libera** is the initial chat setting in 0.26. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -1008,11 +1003,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.25. The packager checks the light and reference window, layer,
+Build a fresh native library for 0.26. The packager checks the light and reference window, layer,
 paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.25 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.26 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -1109,7 +1104,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.25 runtime stability must be measured on the device.
+0.26 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

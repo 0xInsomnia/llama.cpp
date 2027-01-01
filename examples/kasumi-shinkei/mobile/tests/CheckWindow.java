@@ -16,7 +16,7 @@ public final class CheckWindow {
     }
     private static void reports() {
         StorageTest.Pass[] p={pass(400),pass(300),pass(310),pass(410)};
-        require(StorageTest.windowSummary(p).contains("0.24 più rapida"));
+        require(StorageTest.windowSummary(p).contains("0.26 più rapida"));
         require(StorageTest.windowSummary(new StorageTest.Pass[]{p[1],p[0],p[3],p[2]}).contains("0.23 più rapida"));
         p[1].faults=2;
         require(StorageTest.windowSummary(p).contains("cautela"));
@@ -42,7 +42,7 @@ public final class CheckWindow {
             LayerTest.Result result=StorageTest.windows(e,0,bpe,()->false,System.out::println,
                 ()->0,()->2048,s->saves[0]++);
             require(!e.ready(5) && saves[0]==4 && result.summary.contains("4 × 16 token identici"));
-            require(result.full.contains("A1") && result.full.contains("C2"));
+            require(result.full.contains("A1") && result.full.contains("D2"));
             System.out.println(result.summary);
             System.out.println("PASS paired window test");
         }

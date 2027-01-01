@@ -240,6 +240,7 @@ struct engine {
             caches.back().pos=shared.pos;
             caches.back().slot=shared.slot;
             caches.back().mask=shared.mask;
+            caches.back().dispatch=shared.dispatch;
             if (full) {
                 x = build_dense(ctx, x, caches.back(), weights::lookup, &model);
             } else {
@@ -269,7 +270,8 @@ struct engine {
         ids=ggml_new_tensor_1d(p,GGML_TYPE_I32,batch);
         auto inputs=[&](int size) -> window_cache {
             return {nullptr,nullptr,ggml_new_tensor_1d(p,GGML_TYPE_I32,1),
-                    ggml_new_tensor_1d(p,GGML_TYPE_I32,1),ggml_new_tensor_1d(p,GGML_TYPE_F32,size)};
+                    ggml_new_tensor_1d(p,GGML_TYPE_I32,1),ggml_new_tensor_1d(p,GGML_TYPE_F32,size),
+                    attention,new_dispatch(attention)};
         };
         for (int j=1;j<batch;j++) {
             global[j]=inputs(capacity);
@@ -576,14 +578,14 @@ static void fail(JNIEnv * env, const char * message) {
     if (!env->ExceptionCheck()) { env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), message); }
 }
 
-extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_sampleWindow(
+extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_sampleAdaptive(
         JNIEnv * env, jclass, jint capacity, jint start, jint order) {
     try {
         auto values=shinkei::window_probe::sample(capacity,start,order);
-        jlong data[7];
+        jlong data[8];
         std::copy(values.begin(),values.end(),data);
-        auto result=env->NewLongArray(7);
-        if (result) env->SetLongArrayRegion(result,0,7,data);
+        auto result=env->NewLongArray(8);
+        if (result) env->SetLongArrayRegion(result,0,8,data);
         return result;
     } catch (const std::exception & e) {
         fail(env,e.what());
@@ -594,7 +596,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_sampleWind
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
         JNIEnv * env, jclass, jint fd, jint threads, jboolean vulkan, jint capacity, jboolean inspect) {
     try {
-        return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan, inspect, false, window_path::prefix));
+        return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan, inspect, false, window_path::adaptive));
     } catch (const std::exception & e) {
         fail(env, e.what());
         return 0;
@@ -616,7 +618,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_createReference
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_createCompact(
         JNIEnv * env, jclass, jint fd, jint threads, jint capacity) {
     try {
-        return reinterpret_cast<jlong>(new engine(fd,threads,capacity,false,false,true,window_path::prefix));
+        return reinterpret_cast<jlong>(new engine(fd,threads,capacity,false,false,true,window_path::adaptive));
     } catch (const std::exception & e) {
         fail(env,e.what());
         return 0;

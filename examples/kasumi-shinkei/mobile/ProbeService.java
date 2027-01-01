@@ -58,7 +58,7 @@ public final class ProbeService extends Service {
             progress.accept("Avvio processo di prova");
             if (!Engine.available) throw new IllegalStateException("Libreria ARM64 non disponibile");
             if (mode==LIGHT) {
-                result=WindowProbe.run(Engine::sampleWindow,stop,progress,()->Device.thermalLevel(this),
+                result=WindowProbe.run(Engine::sampleAdaptive,stop,progress,()->Device.thermalLevel(this),
                         ()->Device.headroom(this),checkpoint);
             } else {
                 Bpe bpe=new Bpe(getAssets().open("vocab.bin"));

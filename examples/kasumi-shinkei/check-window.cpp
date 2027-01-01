@@ -84,6 +84,7 @@ void test(int capacity,int threads) {
     fixture a(capacity,window_path::original,pool.get(),threads);
     fixture b(capacity,window_path::direct,pool.get(),threads);
     fixture c(capacity,window_path::prefix,pool.get(),threads);
+    fixture d(capacity,window_path::adaptive,pool.get(),threads);
     std::vector<int> cases;
     // The local ring runs consecutively for two wraps. For the larger
     // windows deterministic zero history fills the gaps between edge cases.
@@ -95,13 +96,21 @@ void test(int capacity,int threads) {
             cases.push_back(i);
         }
         cases.push_back(capacity-1);
+        for (int delta:{-1,0,1}) cases.push_back(3*capacity/4+delta);
+        std::sort(cases.begin(),cases.end());
+        cases.erase(std::unique(cases.begin(),cases.end()),cases.end());
     }
     for (int pos:cases) {
-        for (auto * f:{&a,&b,&c}) f->step(pos);
+        for (auto * f:{&a,&b,&c,&d}) f->step(pos);
         b.compare(a,pos);
         c.compare(a,pos);
+        d.compare(a,pos);
+        const auto expected=pos>=3*capacity/4 ? GGML_OP_MUL_MAT : GGML_OP_CUSTOM;
+        auto * output=d.result->src[0];
+        if (output->op!=expected || output->src[1]->src[0]->op!=expected)
+            throw std::runtime_error("variant routing");
     }
-    for (auto * f:{&a,&b,&c}) {
+    for (auto * f:{&a,&b,&c,&d}) {
         reset_cache(f->cache,cases.back()+1);
         for (int i=0;i<channels;i++) for (int t=0;t<capacity;t++)
             if (f->value(t,i)!=0.f) throw std::runtime_error("stale value");
@@ -109,6 +118,8 @@ void test(int capacity,int threads) {
     }
     b.compare(a,0);
     c.compare(a,0);
+    d.compare(a,0);
+    if (d.result->src[0]->op!=GGML_OP_CUSTOM) throw std::runtime_error("reset routing");
     std::printf("PASS capacity=%d threads=%d positions=%zu\n",capacity,threads,cases.size()+1);
 }
 }

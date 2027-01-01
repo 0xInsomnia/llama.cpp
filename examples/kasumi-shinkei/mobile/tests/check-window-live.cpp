@@ -24,6 +24,7 @@ trace generate(engine & e,const std::vector<int> & prompt,int limit,bool reuse) 
     r.logits.resize(size_t(vocab)*limit);
     const auto before=faults();
     auto begin=clock_type::now(),first=begin,last=begin;
+    int expected=reuse ? int(e.processed.size()) : 0;
     int reused=e.run(prompt,limit,reuse,[&](int id,int) {
         if (id<0) return true;
         last=clock_type::now();
@@ -33,7 +34,7 @@ trace generate(engine & e,const std::vector<int> & prompt,int limit,bool reuse) 
         return true;
     });
     r.faults=faults()-before;
-    if (reused!=(reuse ? int(prompt.size())-2 : 0)) throw std::runtime_error("prefix reuse");
+    if (reused!=expected) throw std::runtime_error("prefix reuse");
     if (int(r.ids.size())!=limit) throw std::runtime_error("unexpected EOS");
     r.prefill=e.batched;
     r.initial=std::chrono::duration<double>(first-begin).count();
@@ -50,6 +51,11 @@ void verify(const engine & a,const engine & b,const trace & x,const trace & y) {
         const auto & u=a.caches[l],& v=b.caches[l];
         if (std::memcmp(u.keys->data,v.keys->data,ggml_nbytes(u.keys))) throw std::runtime_error("keys");
         int n=int(u.keys->ne[1]),d=int(u.keys->ne[0]);
+        if (u.path!=window_path::original) {
+            if (v.path==window_path::original ||
+                std::memcmp(u.values->data,v.values->data,ggml_nbytes(u.values))) throw std::runtime_error("values");
+            continue;
+        }
         const float * src=static_cast<float *>(u.values->data),*dst=static_cast<float *>(v.values->data);
         for (int j=0;j<d;j++) for (int i=0;i<n;i++)
             if (std::memcmp(src+i*d+j,dst+j*n+i,sizeof(float))) throw std::runtime_error("values");
@@ -67,6 +73,7 @@ std::vector<int> parse(std::string line) {
     return v;
 }
 }
+#ifndef SHINKEI_WINDOW_HELPERS_ONLY
 int main(int argc,char ** argv) try {
     bool reverse=argc==3 && !std::strcmp(argv[2],"--reverse");
     if (argc!=2 && !reverse) throw std::runtime_error("usage: check-window-live think.gguf [--reverse] < window.ids");
@@ -113,3 +120,4 @@ int main(int argc,char ** argv) try {
     std::cerr<<x.what()<<std::endl;
     return 1;
 }
+#endif

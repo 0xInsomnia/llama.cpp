@@ -95,7 +95,7 @@ final class StorageTest {
                 a.thermalStart!=p[0].thermalStart) stable=false;
         }
         Pass d=p[0], e=p[p.length-1];
-        String rows="Shinkei 0.25 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
+        String rows="Shinkei 0.26 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
         if (p.length==2) return rows+"\nSolo documento. Nessun confronto con la copia.";
         Pass a=p[1], b=p[2];
         String advice=!stable ? "Temperatura variabile, elevata o non disponibile. Esito incerto." :
@@ -127,24 +127,24 @@ final class StorageTest {
         Pass a=p[0], b=p[1], c=p[2], d=p[3];
         String note=!stable ? "Stato termico variabile o sconosciuto." :
                 pressure ? "Fault maggiori presenti o non misurabili. Tempi da interpretare con cautela." :
-                wins(b,a) && wins(c,d) ? "0.24 più rapida in entrambe le coppie." :
+                wins(b,a) && wins(c,d) ? "0.26 più rapida in entrambe le coppie." :
                 wins(a,b) && wins(d,c) ? "0.23 più rapida in entrambe le coppie." :
                 "Nessun vantaggio netto e ripetuto.";
-        return "Shinkei 0.25 · Cache attenzione · 4 × 16 token identici · CPU 5\n"+
-            row("0.23",a,d)+"\n"+row("0.24",b,c)+
-            fmt("\nTempo 0.24 vs 0.23 · totale %+.1f%% · T2–T16 %+.1f%%\n",
+        return "Shinkei 0.26 · Cache attenzione · 4 × 16 token identici · CPU 5\n"+
+            row("0.23",a,d)+"\n"+row("0.26",b,c)+
+            fmt("\nTempo 0.26 vs 0.23 · totale %+.1f%% · T2–T16 %+.1f%%\n",
                 (b.total()+c.total())*100.0/(a.total()+d.total())-100,
                 (b.decode()+c.decode())*100.0/(a.decode()+d.decode())-100)+note;
     }
     private static LayerTest.Result measure(Engine engine,int document,int mirror,Bpe bpe,BooleanSupplier stop,
             Consumer<String> progress,IntSupplier thermal,IntSupplier memory,Consumer<String> checkpoint,boolean window) {
-        String[] labels=window ? new String[]{"A1","C1","C2","A2"} : mirror>=0 ? new String[]{"D1","P1","P2","D2"} : new String[]{"D1","D2"};
+        String[] labels=window ? new String[]{"A1","D1","D2","A2"} : mirror>=0 ? new String[]{"D1","P1","P2","D2"} : new String[]{"D1","D2"};
         Pass[] passes=new Pass[labels.length];
         int[] prompt=bpe.prompt("quanto fa 4+4",false);
         StringBuilder report=new StringBuilder(window ?
-            "Shinkei Lab 0.25 · Cache attenzione · CPU 5 thread · 512 posizioni\n"+
-            "A · metodo 0.23. C · metodo 0.24. Stesso GGUF originale. Cache di sistema non svuotata." :
-            "Shinkei Lab 0.25 · Memoria GGUF · CPU 5 thread\n"+
+            "Shinkei Lab 0.26 · Cache attenzione · CPU 5 thread · 512 posizioni\n"+
+            "A · metodo 0.23. D · metodo 0.26. Test breve, sotto le soglie di cambio. Stesso GGUF originale. Cache di sistema non svuotata." :
+            "Shinkei Lab 0.26 · Memoria GGUF · CPU 5 thread\n"+
             "A originale · cache 512 · LoRA ed enn spenti\nD documento · P copia privata. Cache di sistema non svuotata.");
         for (int i=0;i<labels.length;i++) {
             String tag=labels[i]+" · "+(i+1)+"/"+labels.length;
