@@ -160,7 +160,7 @@ final class StripeTest {
             double setup=(System.nanoTime()-start)/1e9;
             if (info.length!=6 || info[5]!=5120 || info[0]<=0 || info[0]>32768)
                 throw new IllegalStateException("Verifica Q6_K incompleta");
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.24 · Q6_K diretto · CPU 5 thread\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.25 · Q6_K diretto · CPU 5 thread\n")
                 .append("A · GGML originale\nB · Q6_K tutti i gruppi\nC · Q6_K salta i gruppi di 16 zeri\n")
                 .append("Livelli 3 e 4 · cache 512 · LoRA ed enn spenti\n")
                 .append("Stessi ingressi di A1. Prompt e T1 originali. Modifiche solo a T2–T32.\n")

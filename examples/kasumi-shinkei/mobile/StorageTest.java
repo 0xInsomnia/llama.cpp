@@ -16,6 +16,7 @@ final class StorageTest {
     }
     static final class Pass {
         final int[] ids=new int[TOKENS];
+        final long[][] phases=new long[TOKENS][4];
         final long[] gaps=new long[TOKENS-1];
         long begin,end,first,last,faults,slowNs;
         int n,slow,withFault,thermalStart,thermalEnd;
@@ -33,7 +34,27 @@ final class StorageTest {
                     if (f>0) withFault++;
                 }
             }
+            System.arraycopy(counters,9,phases[n],0,4);
             ids[n++]=id; last=now;
+        }
+        private static String count(long value) { return value<0 ? "n.d." : Long.toString(value); }
+        private static String phase(int token,long[] metrics,int off) {
+            return fmt("\nT%d · livelli %.1f ms · uscita %.1f ms · fault %s / %s",token,
+                metrics[off]/1e6,metrics[off+1]/1e6,count(metrics[off+2]),count(metrics[off+3]));
+        }
+        String partial(String label,long[] metrics,int margin,int thermal) {
+            StringBuilder text=new StringBuilder(fmt("\n\n%s · prova incompleta · %d/%d token registrati\n"+
+                "Margine RAM %s · term. %d → %d",label,n,TOKENS,margin<0 ? "n.d." : margin+" MiB",
+                thermalStart,thermal));
+            if (metrics!=null && metrics[14]>=0) text.append(" · GGUF residente ").append(metrics[14]/1024).append(" MiB");
+            if (n>0) text.append(fmt("\nPrimo token %.2f s · fault maggiori livelli / uscita",(first-begin)/1e9));
+            for (int j=0;j<n;j++) text.append(phase(j+1,phases[j],0));
+            // The guard sees the native callback before the listener. If it stops
+            // decode the final projection is still observable until close().
+            if (begin!=0 && metrics!=null && metrics[3]==n+1 && n<TOKENS)
+                text.append(phase(n+1,metrics,9)).append(" · interrotto prima della registrazione");
+            text.append("\nNessun confronto di velocità.");
+            return text.toString();
         }
         long decode() { return last-first; }
         long total() { return end-begin; }
@@ -74,7 +95,7 @@ final class StorageTest {
                 a.thermalStart!=p[0].thermalStart) stable=false;
         }
         Pass d=p[0], e=p[p.length-1];
-        String rows="Shinkei 0.24 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
+        String rows="Shinkei 0.25 · "+p.length+" × 16 token identici · CPU 5\n"+row("Documento",d,e);
         if (p.length==2) return rows+"\nSolo documento. Nessun confronto con la copia.";
         Pass a=p[1], b=p[2];
         String advice=!stable ? "Temperatura variabile, elevata o non disponibile. Esito incerto." :
@@ -109,7 +130,7 @@ final class StorageTest {
                 wins(b,a) && wins(c,d) ? "0.24 più rapida in entrambe le coppie." :
                 wins(a,b) && wins(d,c) ? "0.23 più rapida in entrambe le coppie." :
                 "Nessun vantaggio netto e ripetuto.";
-        return "Shinkei 0.24 · Cache attenzione · 4 × 16 token identici · CPU 5\n"+
+        return "Shinkei 0.25 · Cache attenzione · 4 × 16 token identici · CPU 5\n"+
             row("0.23",a,d)+"\n"+row("0.24",b,c)+
             fmt("\nTempo 0.24 vs 0.23 · totale %+.1f%% · T2–T16 %+.1f%%\n",
                 (b.total()+c.total())*100.0/(a.total()+d.total())-100,
@@ -121,9 +142,9 @@ final class StorageTest {
         Pass[] passes=new Pass[labels.length];
         int[] prompt=bpe.prompt("quanto fa 4+4",false);
         StringBuilder report=new StringBuilder(window ?
-            "Shinkei Lab 0.24 · Cache attenzione · CPU 5 thread · 512 posizioni\n"+
+            "Shinkei Lab 0.25 · Cache attenzione · CPU 5 thread · 512 posizioni\n"+
             "A · metodo 0.23. C · metodo 0.24. Stesso GGUF originale. Cache di sistema non svuotata." :
-            "Shinkei Lab 0.24 · Memoria GGUF · CPU 5 thread\n"+
+            "Shinkei Lab 0.25 · Memoria GGUF · CPU 5 thread\n"+
             "A originale · cache 512 · LoRA ed enn spenti\nD documento · P copia privata. Cache di sistema non svuotata.");
         for (int i=0;i<labels.length;i++) {
             String tag=labels[i]+" · "+(i+1)+"/"+labels.length;
@@ -154,6 +175,12 @@ final class StorageTest {
                 AcceleratorTest.check(stop);
                 a.thermalEnd=thermal.getAsInt();
                 report.append("\n\n").append(a.report(labels[i],passes[0],open,warm,engine.counters(),labels[0]));
+            } catch (PressureGuard.Pause pause) {
+                if (window) {
+                    long[] last=engine.ready(5) ? engine.counters() : null;
+                    checkpoint.accept(report.toString()+a.partial(labels[i],last,memory.getAsInt(),thermal.getAsInt()));
+                }
+                throw pause;
             } finally { engine.close(); }
             checkpoint.accept(report.toString());
         }

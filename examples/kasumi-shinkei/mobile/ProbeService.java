@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 /** Private :probe process. No persisted URI, chat text or user settings. */
 public final class ProbeService extends Service {
     static final int RUN=1, STOP=2, PHASE=3, PART=4, DONE=5, FAILED=6;
-    static final int LAYERS=-1, STRIPES=3, PAIRED=4, WINDOW=5;
+    static final int LAYERS=-1, STRIPES=3, PAIRED=4, WINDOW=5, LIGHT=6;
     private static final AtomicBoolean active=new AtomicBoolean();
     private volatile boolean cancelled;
     private volatile Engine engine;
@@ -28,7 +28,7 @@ public final class ProbeService extends Service {
         Messenger target=msg.replyTo;
         int mode=msg.arg1;
         ParcelFileDescriptor file=msg.getData().getParcelable("file");
-        if (file==null || mode<LAYERS || mode>WINDOW || !active.compareAndSet(false,true)) {
+        if ((file==null)!=(mode==LIGHT) || mode<LAYERS || mode>LIGHT || !active.compareAndSet(false,true)) {
             if (file!=null) try { file.close(); } catch (Exception ignored) {}
             send(target,FAILED,"Servizio occupato o richiesta non valida","");
             return true;
@@ -57,29 +57,34 @@ public final class ProbeService extends Service {
         try (ParcelFileDescriptor fd=file) {
             progress.accept("Avvio processo di prova");
             if (!Engine.available) throw new IllegalStateException("Libreria ARM64 non disponibile");
-            Bpe bpe=new Bpe(getAssets().open("vocab.bin"));
-            if (stop.getAsBoolean()) throw new IllegalStateException(error);
-            try (Engine local=new Engine()) {
-                engine=local;
-                local.protect(Device.protection(this));
-                if (mode==WINDOW) {
-                    result=StorageTest.windows(local,fd.getFd(),bpe,stop,progress,
-                            ()->Device.thermalLevel(this),()->Device.headroom(this),checkpoint);
-                } else if (mode==PAIRED) {
-                    result=PairedTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),
-                            ()->Device.thermalLevel(this),()->Device.headroom(this),checkpoint);
-                } else if (mode==STRIPES) {
-                    result=StripeTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),
-                            ()->Device.thermalLevel(this),()->Device.headroom(this),checkpoint);
-                } else if (mode==LAYERS) {
-                    result=LayerTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this));
-                } else {
-                    result=AcceleratorTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),mode,checkpoint);
+            if (mode==LIGHT) {
+                result=WindowProbe.run(Engine::sampleWindow,stop,progress,()->Device.thermalLevel(this),
+                        ()->Device.headroom(this),checkpoint);
+            } else {
+                Bpe bpe=new Bpe(getAssets().open("vocab.bin"));
+                if (stop.getAsBoolean()) throw new IllegalStateException(error);
+                try (Engine local=new Engine()) {
+                    engine=local;
+                    local.protect(Device.protection(this));
+                    if (mode==WINDOW) {
+                        result=StorageTest.windows(local,fd.getFd(),bpe,stop,progress,
+                                ()->Device.thermalLevel(this),()->Device.headroom(this),checkpoint);
+                    } else if (mode==PAIRED) {
+                        result=PairedTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),
+                                ()->Device.thermalLevel(this),()->Device.headroom(this),checkpoint);
+                    } else if (mode==STRIPES) {
+                        result=StripeTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),
+                                ()->Device.thermalLevel(this),()->Device.headroom(this),checkpoint);
+                    } else if (mode==LAYERS) {
+                        result=LayerTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this));
+                    } else {
+                        result=AcceleratorTest.run(local,fd.getFd(),bpe,stop,progress,()->Device.battery(this),mode,checkpoint);
+                    }
                 }
             }
         } catch (Exception | LinkageError | OutOfMemoryError problem) {
             result=null;
-            error=problem.getClass().getSimpleName();
+            error=problem instanceof PressureGuard.Pause ? "Protezione attiva" : problem.getClass().getSimpleName();
             if (problem instanceof IllegalStateException && problem.getMessage()!=null)
                 error+=" · "+problem.getMessage();
         } finally {

@@ -51,13 +51,13 @@ final class ProbeClient implements ServiceConnection {
     }
     @Override public void onServiceConnected(ComponentName name,IBinder binder) {
         if (done) return;
-        if (remote!=null || model==null) { lost(); return; }
+        if (remote!=null || (model==null && mode!=ProbeService.LIGHT)) { lost(); return; }
         remote=new Messenger(binder);
         Message msg=Message.obtain(null,ProbeService.RUN);
         msg.arg1=mode;
         msg.replyTo=reply;
         Bundle data=new Bundle();
-        data.putParcelable("file",model);
+        if (model!=null) data.putParcelable("file",model);
         msg.setData(data);
         try { remote.send(msg); watch(); }
         catch (RemoteException | RuntimeException e) { lost(); }
@@ -96,7 +96,7 @@ final class ProbeClient implements ServiceConnection {
         remote=null;
         if (!complete) {
             summary=value+"\nUltima fase · "+phase;
-            value="Shinkei Lab 0.24 · Rapporto parziale\n"+summary+"\n\n"+partial;
+            value="Shinkei Lab 0.25 · Rapporto parziale\n"+summary+"\n\n"+partial;
         }
         callback.accept(value,summary,complete);
     }

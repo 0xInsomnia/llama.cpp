@@ -20,6 +20,7 @@
 #include <functional>
 #ifdef SHINKEI_JNI
 #include <jni.h>
+#include "window-probe.h"
 #include "mixed-lab.h"
 #include "output-lora.h"
 #include "stripe-decode.h"
@@ -573,6 +574,21 @@ int main(int argc, char ** argv) {
 #else
 static void fail(JNIEnv * env, const char * message) {
     if (!env->ExceptionCheck()) { env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), message); }
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_sampleWindow(
+        JNIEnv * env, jclass, jint capacity, jint start, jint order) {
+    try {
+        auto values=shinkei::window_probe::sample(capacity,start,order);
+        jlong data[7];
+        std::copy(values.begin(),values.end(),data);
+        auto result=env->NewLongArray(7);
+        if (result) env->SetLongArrayRegion(result,0,7,data);
+        return result;
+    } catch (const std::exception & e) {
+        fail(env,e.what());
+        return nullptr;
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(

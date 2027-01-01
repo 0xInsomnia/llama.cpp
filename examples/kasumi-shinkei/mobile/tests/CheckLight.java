@@ -1,0 +1,68 @@
+package it.kasumi.shinkei;
+
+import java.util.HashSet;
+import java.util.Set;
+
+public final class CheckLight {
+    static void require(boolean status) {
+        if (!status) throw new AssertionError();
+    }
+    static void failure(Runnable work) {
+        try { work.run(); throw new AssertionError("Missing stop"); }
+        catch (IllegalStateException expected) {}
+    }
+    private static void replay() {
+        PressureGuard guard=new PressureGuard(()->2048,()->0);
+        guard.begin(0);
+        StorageTest.Pass p=new StorageTest.Pass();
+        long[] m=new long[16];
+        p.begin=1;
+        m[3]=1;
+        require(guard.observe(40,1000000000L,0));
+        p.add(40,1000000000L,m);
+        // T2 is a synthetic lower-bound example. T3 reproduces the S24 report.
+        m[3]=2; m[11]=8192; m[9]=1200000000L;
+        require(guard.observe(41,2200000000L,8192));
+        p.add(41,2200000000L,m);
+        m[3]=3; m[9]=2000000000L; m[10]=183000000L; m[11]=16000; m[12]=32;
+        require(!guard.observe(42,4383000000L,16032));
+        try { guard.finish(); throw new AssertionError("guard"); }
+        catch (PressureGuard.Pause pause) {
+            require(pause.getMessage().contains("T3 · 2183 ms · 16032"));
+        }
+        String report=p.partial("A1",m,1000,0);
+        require(report.contains("T2 ·") && report.contains("8192 / 0") && report.contains("T3 ·") &&
+                report.contains("16000 / 32") && report.contains("Nessun confronto"));
+        String empty=new StorageTest.Pass().partial("A1",null,-1,0);
+        require(!empty.contains("T1 ·") && empty.contains("n.d."));
+    }
+    public static void main(String[] args) {
+        replay();
+        int[] saves={0};
+        Set<String> cases=new HashSet<>();
+        WindowProbe.Sample mock=(cap,pos,order)->{
+            require(cases.add(cap+"-"+pos+"-"+order));
+            return new long[]{1200000,960000,600000,0,0,0,120000};
+        };
+        LayerTest.Result result=WindowProbe.run(mock,()->false,s->{},()->0,()->2048,s->saves[0]++);
+        require(cases.size()==48 && saves[0]==8 && result.summary.contains("48/48") &&
+                result.summary.contains("-50,0%") && result.summary.contains("-20,0%"));
+        WindowProbe.Sample dirty=(cap,pos,order)->new long[]{12000,13000,16000,1,0,0,200000};
+        result=WindowProbe.run(dirty,()->false,s->{},()->0,()->2048,s->{});
+        require(result.summary.contains("incerto") && result.summary.contains("0/48"));
+        failure(()->WindowProbe.run(mock,()->true,s->{},()->0,()->2048,s->{}));
+        failure(()->WindowProbe.run(mock,()->false,s->{},()->2,()->2048,s->{}));
+        failure(()->WindowProbe.run(mock,()->false,s->{},()->0,()->767,s->{}));
+        failure(()->WindowProbe.run((cap,pos,order)->null,()->false,s->{},()->0,()->2048,s->{}));
+        System.out.println("PASS limits, cancellation, ordering, medians and T3 diagnostics");
+        if (args.length==0) return;
+        failure(()->Engine.sampleWindow(256,16,0));
+        failure(()->Engine.sampleWindow(128,501,0));
+        failure(()->Engine.sampleWindow(512,120,6));
+        saves[0]=0;
+        result=WindowProbe.run(Engine::sampleWindow,()->false,s->{},()->0,()->2048,s->saves[0]++);
+        require(saves[0]==8);
+        System.out.println(result.full);
+        System.out.println("PASS JNI without model or vocabulary");
+    }
+}
