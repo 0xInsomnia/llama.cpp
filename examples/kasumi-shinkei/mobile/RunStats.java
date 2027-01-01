@@ -86,6 +86,12 @@ final class RunStats {
             (engine.cached() ? "\nPesi in RAM · "+rss+"\nGGUF / INT8 finali · "+mib(end[14])+" / "+mib(end[15]) :
                 "\nGGUF in RAM · "+rss)+"\nLetture app "+reads+
             " · Fault maggiori "+delta(before[0],end[0]);
+        if (engine.pulseProfile()!=0) {
+            report+="\nFFN da T2 · "+end[18]+" passaggi per livello";
+            if (end[21]>0) report+=String.format(Locale.ITALY,
+                    "\nGruppi saltati · L3 %.1f%% · L4 %.1f%% (su %d per livello)",
+                    100.0*end[19]/end[21],100.0*end[20]/end[21],end[21]);
+        }
         // Short answers contribute a sample only for the next turn.
         if (auto && intervals>=5) policy.choose(thermal.getAsInt(),intervals*1e9/Math.max(1L,last-anchor));
         if (end[3]>0) report+=String.format(Locale.ITALY,

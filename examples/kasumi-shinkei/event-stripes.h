@@ -1,5 +1,8 @@
 #pragma once
 #include "spike-lab.h"
+#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
+#include <immintrin.h>
+#endif
 
 namespace shinkei::lab {
 
@@ -51,6 +54,8 @@ struct alignas(64) event_stripes {
         for (int i=0;i<tile;i+=64) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
             int32x4_t acc[16]={};
+#elif defined(__AVX512VNNI__) && defined(__AVX512BW__)
+            __m512i acc[4]={};
 #else
             std::fill_n(out.data()+i,64,0);
 #endif
@@ -62,6 +67,16 @@ struct alignas(64) event_stripes {
                 const auto x=vreinterpretq_s8_u32(vdupq_n_u32(lane));
 #pragma clang loop unroll(full)
                 for (int r=0;r<16;r++) acc[r]=vdotq_s32(acc[r],vld1q_s8(w+16*r),x);
+#elif defined(__AVX512VNNI__) && defined(__AVX512BW__)
+                // Signed durations and weights are in [-127,127]. Fold the
+                // input sign into the weights for the unsigned VNNI operand.
+                const auto x=_mm512_set1_epi32(int(lane));
+                const auto neg=_mm512_movepi8_mask(x);
+                for (int r=0;r<4;r++) {
+                    const auto a=_mm512_loadu_si512(w+64*r);
+                    const auto v=_mm512_mask_sub_epi8(a,neg,_mm512_setzero_si512(),a);
+                    acc[r]=_mm512_dpbusd_epi32(acc[r],_mm512_abs_epi8(x),v);
+                }
 #else
                 int8_t x[4];
                 std::memcpy(x,&lane,4);
@@ -71,6 +86,8 @@ struct alignas(64) event_stripes {
             }
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
             for (int r=0;r<16;r++) vst1q_s32(out.data()+i+4*r,acc[r]);
+#elif defined(__AVX512VNNI__) && defined(__AVX512BW__)
+            for (int r=0;r<4;r++) _mm512_storeu_si512(out.data()+i+16*r,acc[r]);
 #endif
         }
     }

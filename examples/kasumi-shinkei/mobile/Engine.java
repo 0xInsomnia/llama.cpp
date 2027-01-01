@@ -17,7 +17,21 @@ final class Engine implements AutoCloseable {
     private static native long createReference(int fd,int threads,int capacity);
     private static native long createCompact(int fd,int threads,int capacity);
     private static native long createWide(int fd,int threads,int capacity);
+    private static native void enablePulses(long ptr,boolean sparse);
     private boolean compact,wide;
+    private int pulseProfile;
+    int pulseProfile() { return pulseProfile; }
+    void openPulse(int fd,int count,int slots,int profile) {
+        if (profile!=3 && profile!=4) throw new IllegalArgumentException("Profilo impulsi");
+        openWide(fd,count,slots);
+        try {
+            enablePulses(handle,profile==4);
+            pulseProfile=profile;
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
+    }
     boolean wide() { return wide; }
     boolean compact() { return compact; }
     private static native double[] layerProbe(long ptr,int layer);
@@ -84,7 +98,7 @@ final class Engine implements AutoCloseable {
     private boolean adapterReady;
     boolean hasLora() { return adapterReady; }
     void installLora(String verifiedBase,Parts.Source asset) throws java.io.IOException {
-        if (handle==0 || gpu || cached) throw new IllegalStateException("LoRA IT richiede CPU e pesi originali");
+        if (handle==0 || gpu || cached || pulseProfile!=0) throw new IllegalStateException("LoRA IT richiede CPU e pesi originali");
         if (adapterReady) return;
         byte[] verified=OutputLora.read(verifiedBase,asset);
         setAdapter(handle,verified);
@@ -195,6 +209,7 @@ final class Engine implements AutoCloseable {
     }
 
     @Override public void close() {
+        pulseProfile=0;
         wide=compact=cached=headOnly=adapterReady=false;
         long old,saved;
         synchronized(this) { old=handle; handle=0; saved=replay; replay=0; }

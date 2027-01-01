@@ -25,6 +25,7 @@
 #include "output-lora.h"
 #include "stripe-decode.h"
 #include "paired-ffn.h"
+#include "pulse-decode.h"
 #include "enn-lab.h"
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -196,6 +197,14 @@ struct engine {
     std::unique_ptr<lab::layer_probe> probe;
     std::unique_ptr<lab::stripe_decode> stripes;
     std::unique_ptr<lab::paired_inputs> pairs;
+    std::unique_ptr<lab::pulse_decode> pulses;
+    void enable_pulses(bool sparse) {
+        if (pulses || mixed || stripes || probe || adapter || backend!="CPU" ||
+            !processed.empty() || !wide.graph)
+            throw std::runtime_error("Impulsi disponibili solo su CPU con stato FP32");
+        pulses=std::make_unique<lab::pulse_decode>(scratch.get(),graph,model.tensors.get(),interrupted,sparse);
+        active=0;
+    }
     bool collect=false;
     int captured=0;
     lab::samples_t snapshots{};
@@ -399,6 +408,7 @@ struct engine {
             job->abort_callback_data=this;
         }
 #ifdef SHINKEI_JNI
+        if (pulses) pulses->replan(requested,pool.get(),plan);
         if (mixed && mixed->enabled) mixed->prepare(requested,pool.get());
 #endif
         active=requested;
@@ -499,6 +509,10 @@ struct engine {
 #ifdef SHINKEI_JNI
         // The mixed projection binder only knows the four-column graph.
         if (mixed || stripes || probe) allow_wide=false;
+        if (pulses) {
+            if (mixed || stripes || probe || adapter || striped) throw std::runtime_error("Profili incompatibili");
+            pulses->reset();
+        }
 #endif
         projected_ns=0;
         const int skip = int(processed.size());
@@ -541,7 +555,8 @@ struct engine {
             dirty_rows=pos+1;
 #ifdef SHINKEI_JNI
             // Keep the entire prompt and first choice on the original path.
-            if (striped && emitted>0) stripes->compute(emitted);
+            if (pulses && emitted>0) pulses->compute(emitted);
+            else if (striped && emitted>0) stripes->compute(emitted);
             else
 #endif
             if (ggml_graph_compute(graph, &plan) != GGML_STATUS_SUCCESS) {
@@ -656,6 +671,18 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_createWide(
     } catch (const std::exception & e) {
         fail(env,e.what());
         return 0;
+    }
+}
+
+// Called on a fresh CPU engine. No persistent conversion or file writes.
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_enablePulses(
+        JNIEnv * env,jclass,jlong ptr,jboolean sparse) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    try {
+        if (!d) throw std::runtime_error("Motore non disponibile");
+        d->enable_pulses(sparse);
+    } catch (const std::exception & e) {
+        fail(env,e.what());
     }
 }
 
@@ -949,7 +976,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         JNIEnv * env, jclass, jlong ptr, jboolean detailed) {
     auto * d=reinterpret_cast<engine *>(ptr);
     struct rusage usage{};
-    jlong values[18]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
+    jlong values[22]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
                      d ? d->batched : 0,-1,d ? d->projected_ns : 0};
     values[14]=values[15]=-1;
     // [5] covers both weight mappings in KiB. [14] and [15] split GGUF and INT8. No access to other processes.
@@ -996,8 +1023,15 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
     if (d) std::copy(d->phases.begin(),d->phases.end(),values+9);
     values[16]=d ? d->wide_blocks : 0;
     values[17]=d ? d->tail_blocks : 0;
-    jlongArray result=env->NewLongArray(18);
-    if (result) { env->SetLongArrayRegion(result,0,18,values); }
+    if (d && d->pulses) {
+        const auto & s=d->pulses->stages;
+        values[18]=s[0].calls;
+        values[19]=s[0].skipped;
+        values[20]=s[1].skipped;
+        values[21]=int64_t(s[0].calls)*lab::pulse_decode::groups;
+    }
+    jlongArray result=env->NewLongArray(22);
+    if (result) { env->SetLongArrayRegion(result,0,22,values); }
     return result;
 }
 
@@ -1006,7 +1040,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
 extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_cacheFile(
         JNIEnv * env,jclass,jlong ptr,jstring path,jboolean create,jboolean head_only) {
     auto * d=reinterpret_cast<engine *>(ptr);
-    if (!d || d->stripes || d->mixed || d->backend!="CPU" || !path || !d->processed.empty()) {
+    if (!d || d->pulses || d->stripes || d->mixed || d->backend!="CPU" || !path || !d->processed.empty()) {
         fail(env,"Richiesto un nuovo motore CPU");
         return;
     }
@@ -1059,7 +1093,7 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_setAdapter(
     if (!d) { fail(env,"Motore non disponibile"); return; }
     d->adapter.reset();
     if (!verified) return;
-    if (d->backend!="CPU" || d->stripes || d->mixed || env->GetArrayLength(verified)!=jsize(output_lora::bytes)) {
+    if (d->backend!="CPU" || d->pulses || d->stripes || d->mixed || env->GetArrayLength(verified)!=jsize(output_lora::bytes)) {
         fail(env,"LoRA IT richiede CPU, pesi originali e adattatore verificato");
         return;
     }
