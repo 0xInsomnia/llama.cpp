@@ -13,6 +13,7 @@ final class Engine implements AutoCloseable {
         boolean onStep(int token, int position);
     }
     private static native long create(int fd, int threads, boolean vulkan, int capacity, boolean inspect);
+    private static native long createReference(int fd,int threads,int capacity);
     private static native long createCompact(int fd,int threads,int capacity);
     private boolean compact;
     boolean compact() { return compact; }
@@ -132,11 +133,17 @@ final class Engine implements AutoCloseable {
         open(fd,count,vk,slots,inspect,false);
     }
     void open(int fd,int count,boolean vk,int slots,boolean inspect,boolean small) {
+        openInternal(fd,count,vk,slots,inspect,small,false);
+    }
+    void openWindowTest(int fd,boolean reference) {
+        openInternal(fd,5,false,512,false,false,reference);
+    }
+    private void openInternal(int fd,int count,boolean vk,int slots,boolean inspect,boolean small,boolean reference) {
         if (small && (vk || inspect)) throw new IllegalArgumentException("Stato ridotto solo su CPU");
         if (slots!=512 && slots!=1024 && slots!=1536) throw new IllegalArgumentException();
         close();
         if (guard!=null) guard.beforeOpen();
-        long next=small ? createCompact(fd,count,slots) : create(fd,count,vk,slots,inspect);
+        long next=reference ? createReference(fd,count,slots) : small ? createCompact(fd,count,slots) : create(fd,count,vk,slots,inspect);
         compact=small;
         capacity=slots;
         synchronized(this) { handle=next; }

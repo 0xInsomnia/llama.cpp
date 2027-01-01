@@ -28,11 +28,14 @@ blocks and short versus longer greedy continuations on the host.
 [FFN channel layout study](LAYOUT.md) · Physical channel reordering,
 paired Q6_K and INT8 measurements, live decoding and Fast answers.
 
-## Android 0.23 · Shinkei Lab
+[Attention cache study](WINDOW.md) · In-place value updates, skipping masked
+positions, bitwise comparisons and full-model CPU measurements.
 
-Version code 26 supports two installation paths. Use
+## Android 0.24 · Shinkei Lab
+
+Version code 27 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.22.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.23.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -40,6 +43,20 @@ With the flag unset the development build retains the separate
 `it.kasumi.shinkei.lab.next` ID. It can coexist with the original
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
+
+### Attention cache in 0.24
+
+Chat writes only the current value slot in all 36 layers. It skips work
+on unseen keys and unused groups of 128 value positions. This applies to
+both FP32 and compact recurrent state. The original weights, adapter and
+tokenizer are unchanged. The experimental FFN masks stay out of chat.
+
+To compare both versions in one install, choose **Benchmark** →
+**Cache attenzione · 0.23 / 0.24** → **Avvia**. The app alternates the
+order in two pairs of CPU runs, compares all 16 token IDs per run and
+checks thermal readings, stalls and major faults. This test runs in the
+probe process using the selected GGUF document. See [measurements and
+reproduction instructions](WINDOW.md).
 
 ### Direct recurrent updates and adaptive INT8 events
 
@@ -57,7 +74,7 @@ Emulation timings are unsuitable for phone performance estimates.
 
 #### Reproduction on a Linux development host
 
-The standard CPU chat and both lab experiments are separate. At 512
+The standard CPU chat and both lab experiments are separate. Before 0.24, at 512
 slots the standard FP32 graph scratch allocation dropped from 26,089,984
 to 4,558,848 bytes. The persistent allocation stayed at 341,880,000 bytes.
 For the direct update comparison, use `mobile/tests/CheckDecodeSpeed.java`
@@ -207,6 +224,7 @@ Host checks after the JNI build below
 
 ```sh
 java -cp jni it.kasumi.shinkei.CheckStorage
+java -cp jni it.kasumi.shinkei.CheckWindow
 java -cp jni it.kasumi.shinkei.CheckPressure
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckPressure jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckCompact jni/vocab.bin <think.gguf
@@ -505,7 +523,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.23 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.24 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -550,7 +568,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.23. It adds a short
+**Stile · Libera** is the initial chat setting in 0.24. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -784,7 +802,7 @@ on the device and workload.
   expands each attention result before the next write to the same ring.
   The final one to four tokens take the original single-token path.
 - The two graphs share model weights, KV storage and recurrent state.
-  Scratch buffers total about 25 MiB on the Linux 1,536-slot test, up from
+  The earlier 1,536-slot Linux test used about 25 MiB of scratch, up from
   12 MiB. Position, slot and mask inputs are shared across layers of the
   same type. At startup the loader hints at the first Q matrix only
   (up to 16 MiB). It retains file verification and never locks model pages.
@@ -946,11 +964,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.23. The packager checks the layer,
+Build a fresh native library for 0.24. The packager checks the reference window, layer,
 paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.23 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.24 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -1008,6 +1026,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckLocalWei
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckMixed jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckDuration jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckEngine jni/vocab.bin <think.gguf
+java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckWindow jni/vocab.bin <think.gguf
 java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckAdaptive jni/vocab.bin <think.gguf
 ```
 
@@ -1046,7 +1065,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.23 runtime stability must be measured on the device.
+0.24 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

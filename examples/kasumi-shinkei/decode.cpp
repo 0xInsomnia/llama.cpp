@@ -211,7 +211,8 @@ struct engine {
     std::vector<uint8_t> work;
     std::vector<int> processed;
 
-    engine(int fd, int threads, int context, bool vulkan=false, bool inspect=false, bool compact=false) : capacity(context), model(fd), maximum(threads), requested(threads) {
+    engine(int fd, int threads, int context, bool vulkan=false, bool inspect=false, bool compact=false,
+           window_path attention=window_path::original) : capacity(context), model(fd), maximum(threads), requested(threads) {
         if (context < 1 || context > 4096 || threads < 1 || threads > 32) {
             throw std::runtime_error("Invalid context or thread count");
         }
@@ -231,7 +232,7 @@ struct engine {
         for (int i = 0; i < layers; ++i) {
             model.prefix = "model.layers." + std::to_string(i) + ".";
             const bool full = std::binary_search(std::begin(dense), std::end(dense), i);
-            caches.push_back(new_cache(p, full ? capacity : window));
+            caches.push_back(new_cache(p, full ? capacity : window, attention));
             // Each layer has its own KV storage but uses the same position.
             auto & shared=full ? global[0] : ring[0];
             if (!shared.mask) shared=caches.back();
@@ -283,6 +284,7 @@ struct engine {
             for (auto & slot:view) {
                 slot.keys=caches[i].keys;
                 slot.values=caches[i].values;
+                slot.path=caches[i].path;
             }
             if (full) {
                 block=dense_batch(ctx,prefill,block,view.data(),weights::lookup,&model);
@@ -576,7 +578,18 @@ static void fail(JNIEnv * env, const char * message) {
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
         JNIEnv * env, jclass, jint fd, jint threads, jboolean vulkan, jint capacity, jboolean inspect) {
     try {
-        return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan, inspect));
+        return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan, inspect, false, window_path::prefix));
+    } catch (const std::exception & e) {
+        fail(env, e.what());
+        return 0;
+    }
+}
+
+// Only used by the paired CPU cache test. No second decoder stays resident.
+extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_createReference(
+        JNIEnv * env, jclass, jint fd, jint threads, jint capacity) {
+    try {
+        return reinterpret_cast<jlong>(new engine(fd,threads,capacity,false,false,false,window_path::original));
     } catch (const std::exception & e) {
         fail(env, e.what());
         return 0;
@@ -587,7 +600,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
 extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_createCompact(
         JNIEnv * env, jclass, jint fd, jint threads, jint capacity) {
     try {
-        return reinterpret_cast<jlong>(new engine(fd,threads,capacity,false,false,true));
+        return reinterpret_cast<jlong>(new engine(fd,threads,capacity,false,false,true,window_path::prefix));
     } catch (const std::exception & e) {
         fail(env,e.what());
         return 0;

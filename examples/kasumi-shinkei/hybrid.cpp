@@ -1,6 +1,8 @@
 #include "hybrid.h"
 #include "sse-ggml.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
+#include <cstring>
 
 #include <algorithm>
 #include <array>
@@ -58,6 +60,52 @@ ggml_tensor * append(ggml_context * ctx, ggml_tensor * prev, ggml_tensor * y) {
     return prev ? ggml_concat(ctx, prev, row, 1) : row;
 }
 
+// Time is the innermost dimension of V. Only write the new slot. The next
+// operation sees the full update via the GGML node boundary.
+void write_slot(ggml_tensor * dst, const ggml_tensor *, const ggml_tensor * row,
+                const ggml_tensor * slot, int ith, int nth, void *) {
+    const int stride = int(dst->ne[0]);
+    const int index = *static_cast<const int32_t *>(slot->data);
+    GGML_ASSERT(index >= 0 && index < stride);
+    const auto * src = static_cast<const float *>(row->data);
+    auto * values = static_cast<float *>(dst->data);
+    for (int i = KV*ith/nth; i < KV*(ith+1)/nth; ++i) values[i*stride + index] = src[i];
+}
+
+// Keys retain [token][kv head][channel] storage. Masked scores are never
+// needed, but the stock softmax still receives the full mask and row length.
+void score_prefix(ggml_tensor * dst, int ith, int nth, void *) {
+    const auto * keys = static_cast<const float *>(dst->src[0]->data);
+    const auto * queries = static_cast<const float *>(dst->src[1]->data);
+    const int pos = *static_cast<const int32_t *>(dst->src[2]->data);
+    const int capacity = int(dst->ne[0]);
+    const int end = std::min(capacity, pos+1);
+    auto dot = ggml_get_type_traits_cpu(GGML_TYPE_F32)->vec_dot;
+    for (int h = heads*ith/nth; h < heads*(ith+1)/nth; ++h) {
+        float * out = static_cast<float *>(dst->data) + capacity*h;
+        const float * key = keys + (h/group)*dim;
+        for (int t = 0; t < end; ++t) dot(dim, out+t, 0, key+t*KV, 0, queries+h*dim, 0, 1);
+        std::fill(out+end, out+capacity, 0.f);
+    }
+}
+
+// Use whole SIMD chunks, including zero padding in the final chunk. For
+// odd capacities retain the full dot to keep the original scalar tail.
+void read_prefix(ggml_tensor * dst, int ith, int nth, void *) {
+    const auto * values = static_cast<const float *>(dst->src[0]->data);
+    const auto * prob = static_cast<const float *>(dst->src[1]->data);
+    const int pos = *static_cast<const int32_t *>(dst->src[2]->data);
+    const int capacity = int(dst->src[0]->ne[0]);
+    const int end = capacity%128 ? capacity : std::min(capacity, (pos/128+1)*128);
+    auto dot = ggml_get_type_traits_cpu(GGML_TYPE_F32)->vec_dot;
+    auto * out = static_cast<float *>(dst->data);
+    for (int i = KV*ith/nth; i < KV*(ith+1)/nth; ++i) {
+        const int base = (i/dim)*group;
+        for (int h = base; h < base+group; ++h)
+            dot(end, out+h*dim+i%dim, 0, values+i*capacity, 0, prob+h*capacity, 0, 1);
+    }
+}
+
 ggml_tensor * windows(ggml_context * ctx, ggml_cgraph * graph, const window_cache * caches,
                       ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
                       ggml_tensor * q_norm, ggml_tensor * k_norm) {
@@ -73,13 +121,14 @@ ggml_tensor * windows(ggml_context * ctx, ggml_cgraph * graph, const window_cach
 }
 } // namespace
 
-window_cache new_cache(ggml_context * ctx, int capacity) {
+window_cache new_cache(ggml_context * ctx, int capacity, window_path path) {
     GGML_ASSERT(capacity > 0 && capacity <= 4096);
     return {ggml_new_tensor_2d(ctx, GGML_TYPE_F32, KV, capacity),
-            ggml_new_tensor_2d(ctx, GGML_TYPE_F32, KV, capacity),
+            path == window_path::original ? ggml_new_tensor_2d(ctx, GGML_TYPE_F32, KV, capacity) :
+                                            ggml_new_tensor_2d(ctx, GGML_TYPE_F32, capacity, KV),
             ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1),
             ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1),
-            ggml_new_tensor_1d(ctx, GGML_TYPE_F32, capacity)};
+            ggml_new_tensor_1d(ctx, GGML_TYPE_F32, capacity), path};
 }
 
 void reset_cache(const window_cache & c, int written) {
@@ -89,7 +138,12 @@ void reset_cache(const window_cache & c, int written) {
     const int rows=written<0 ? capacity : std::min(capacity,written);
     if (!rows) return;
     ggml_backend_tensor_memset(c.keys, 0, 0, rows*c.keys->nb[1]);
-    ggml_backend_tensor_memset(c.values, 0, 0, rows*c.values->nb[1]);
+    if (c.path == window_path::original || rows == capacity) {
+        ggml_backend_tensor_memset(c.values, 0, 0, size_t(rows)*KV*sizeof(float));
+    } else {
+        auto * values = static_cast<float *>(c.values->data);
+        for (int i = 0; i < KV; ++i) std::memset(values+i*capacity, 0, rows*sizeof(float));
+    }
 }
 
 void prepare_token(const window_cache & c, int32_t position) {
@@ -120,7 +174,8 @@ ggml_tensor * build_window(ggml_context * ctx, const window_cache & c,
     require(q_norm, dim);
     require(k_norm, dim);
     require(c.keys, KV, capacity);
-    require(c.values, KV, capacity);
+    if (c.path == window_path::original) require(c.values, KV, capacity);
+    else require(c.values, capacity, KV);
     require(c.mask, capacity);
     auto rotate = [&](ggml_tensor * x, ggml_tensor * norm) {
         return ggml_rope_ext(ctx, rms(ctx, x, norm), c.pos, nullptr, dim,
@@ -136,12 +191,26 @@ ggml_tensor * build_window(ggml_context * ctx, const window_cache & c,
     // K and V are permuted identically in time. Slot order is irrelevant
     // because the absolute rotary phases are already encoded in Q/K.
     auto * keys = ggml_permute(ctx, push(c.keys, k), 0, 2, 1, 3);
-    auto * values = ggml_cont(ctx, ggml_permute(ctx, push(c.values, v), 1, 2, 0, 3));
+    ggml_tensor * values;
+    if (c.path == window_path::original) {
+        values = ggml_cont(ctx, ggml_permute(ctx, push(c.values, v), 1, 2, 0, 3));
+    } else {
+        auto * updated = ggml_map_custom3_inplace(ctx, c.values, v, c.slot, write_slot, GGML_N_TASKS_MAX, nullptr);
+        values = ggml_reshape_3d(ctx, updated, capacity, dim, kv_heads);
+    }
     auto * grouped = ggml_reshape_3d(ctx, q, dim, group, kv_heads);
-    auto * scores = ggml_mul_mat(ctx, keys, grouped); // [capacity,group,kv_heads]
+    const bool prefix = c.path == window_path::prefix;
+    ggml_tensor * ks[] = {keys, grouped, c.pos};
+    auto * scores = prefix ? ggml_custom_4d(ctx, GGML_TYPE_F32, capacity, group, kv_heads, 1,
+                                             ks, 3, score_prefix, GGML_N_TASKS_MAX, nullptr)
+                           : ggml_mul_mat(ctx, keys, grouped);
     auto * mask = ggml_repeat_4d(ctx, c.mask, capacity, group, 1, 1);
     auto * prob = ggml_soft_max_ext(ctx, scores, mask, 1.0f / std::sqrt(float(dim)), 0.0f);
-    return ggml_reshape_2d(ctx, ggml_mul_mat(ctx, values, prob), dim, heads);
+    ggml_tensor * vs[] = {values, prob, c.pos};
+    auto * output = prefix ? ggml_custom_4d(ctx, GGML_TYPE_F32, dim, group, kv_heads, 1,
+                                             vs, 3, read_prefix, GGML_N_TASKS_MAX, nullptr)
+                           : ggml_mul_mat(ctx, values, prob);
+    return ggml_reshape_2d(ctx, output, dim, heads);
 }
 
 block_result hybrid_batch(ggml_context * ctx, ggml_cgraph * graph, ggml_tensor * hidden,

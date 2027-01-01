@@ -9,17 +9,21 @@ namespace shinkei {
 constexpr int dim = 128, heads = 32, kv_heads = 8, window = 128;
 constexpr int width = 2560, intermediate = 9728;
 
+enum class window_path { original, direct, prefix };
+
 struct window_cache {
     ggml_tensor * keys;    // [dim*kv_heads, capacity], RoPE already applied
-    ggml_tensor * values;  // [dim*kv_heads, capacity]
+    ggml_tensor * values;  // [dim*kv_heads, capacity] for original, transposed otherwise
     ggml_tensor * pos;     // I32 absolute position
     ggml_tensor * slot;    // I32 circular write index
     ggml_tensor * mask;    // [capacity] additive padding mask
+    window_path path = window_path::original;
 };
 
 // Allocate in persistent storage. Reset before use, then call prepare_token
 // with consecutive zero-based positions before each graph execution.
-window_cache new_cache(ggml_context * ctx, int capacity = window);
+window_cache new_cache(ggml_context * ctx, int capacity = window,
+                       window_path path = window_path::original);
 // Pass a prefix length only after a full reset and consecutive writes from slot zero.
 void reset_cache(const window_cache & cache, int written = -1);
 void prepare_token(const window_cache & cache, int32_t position);
