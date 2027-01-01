@@ -18,7 +18,7 @@ static_assert(packed_bytes==495176640);
 struct local_fd {
     int fd;
     local_fd(const char * path,int flags) : fd(open(path,flags|O_CLOEXEC|O_NOFOLLOW)) {
-        if (fd<0) throw std::runtime_error("File INT8 non accessibile");
+        if (fd<0) throw std::runtime_error("File della cache non accessibile");
     }
     ~local_fd() { close(fd); }
     local_fd(const local_fd &)=delete;

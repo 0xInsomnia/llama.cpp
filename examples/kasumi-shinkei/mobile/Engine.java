@@ -18,6 +18,18 @@ final class Engine implements AutoCloseable {
     private static native long createCompact(int fd,int threads,int capacity);
     private static native long createWide(int fd,int threads,int capacity);
     private static native void enablePulses(long ptr,boolean sparse);
+    private static native void q4File(long ptr,String path,boolean sparse,Listener progress);
+    boolean q4() { return pulseProfile==5 || pulseProfile==6; }
+    void buildQ4(java.io.File out,Listener progress) {
+        if (!wide || pulseProfile!=0 || progress==null) throw new IllegalStateException("Preparazione Q4");
+        q4File(handle,out.getAbsolutePath(),false,progress);
+    }
+    void attachQ4(java.io.File in,int profile) {
+        if (!wide || pulseProfile!=0 || (profile!=5 && profile!=6))
+            throw new IllegalStateException("Profilo Q4 non valido");
+        q4File(handle,in.getAbsolutePath(),profile==6,null);
+        pulseProfile=profile;
+    }
     private boolean compact,wide;
     private int pulseProfile;
     int pulseProfile() { return pulseProfile; }
@@ -86,6 +98,10 @@ final class Engine implements AutoCloseable {
         // Throw only after JNI has cleared the interrupted prefix.
         guard.finish();
         return skipped;
+    }
+    void gateReplay(int[] prompt,int[] target,Listener listener) {
+        if (target.length!=16) throw new IllegalArgumentException("Lunghezza prova A/F/G");
+        guarded(handle,prompt,16,false,false,5,target,listener,0);
     }
     private static native long[] stripeInfo(long ptr,boolean pack);
     long[] stripes(boolean pack) { return stripeInfo(handle,pack); }

@@ -31,11 +31,11 @@ paired Q6_K and INT8 measurements, live decoding and Fast answers.
 [Attention cache study](WINDOW.md) · In-place value updates, skipping masked
 positions, bitwise comparisons and full-model CPU measurements.
 
-## Android 0.28 · Shinkei Lab
+## Android 0.29 · Shinkei Lab
 
-Version code 31 supports two installation paths. Use
+Version code 32 supports two installation paths. Use
 `SHINKEI_LAB_UPGRADE=1` when packaging with the original Lab signing
-identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.27.
+identity to update `it.kasumi.shinkei.lab` in place over 0.6 through 0.28.
 Keep the old app installed and leave its verified GGUF in place. If
 document access was revoked, select the existing file again.
 
@@ -43,6 +43,29 @@ With the flag unset the development build retains the separate
 `it.kasumi.shinkei.lab.next` ID. It can coexist with the original
 Lab and needs its own document access. Keep signing keys and passwords
 outside Git.
+
+### Q4 weights and threshold events in 0.29
+
+A remains the default. The Android arm64 dot-product build now accumulates
+Q4_K group contributions in vector registers before reducing to scalars.
+This applies to the original Q4_K matrices as well. See the [checks and
+measurements](GATE-EVENTS.md) for what was verified on ARM and on the host.
+
+Tap **Chat · A · Originale** to select F or G for this session. They use
+the same Q4_K replacements for 99 Q6_K matrices. G also tests a threshold
+in the up projection of every FFN after T1. Both can change answers versus
+A. F and G share a private 886.5 MiB cache. Allow 951 MiB free and keep
+the app open while it is being built. The verified model stays in place.
+Long-press the chat profile button to remove the Q4 cache separately
+from the INT8 cache. Switching profiles releases the open engine.
+
+**Benchmark → A / F / G · 36 livelli** runs both orders on a single text,
+with identical preceding tokens for every variant. It uses the verified
+document, five CPU threads and a disposable worker process. It leaves
+chat and preferences unchanged. The individual times and omitted rows
+remain available if faults or thermal changes invalidate a comparison.
+This option and the chat profiles use the full model. **Cache leggera**
+still measures synthetic attention only.
 
 ### Live INT8 events in 0.28
 
@@ -596,7 +619,7 @@ instructions. Standard benchmarks and **Test capacità** exclude Scena.
 
 ### Optional Italian output LoRA
 
-The 0.28 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
+The 0.29 Lab APK includes Kasumi LoRA IT 0.1. Open **LoRA IT 0.1**,
 enable **Attiva nella chat** or **Attiva in Scena**, choose a strength
 from 0 to 1 in steps of 0.01 and tap **Salva**. The switch starts off. Both controls persist
 locally. Select **Fast**, **Chat · A · Originale** and **Vulkan · Spento**.
@@ -641,7 +664,7 @@ java -Xcheck:jni -Djava.library.path=jni -cp jni it.kasumi.shinkei.CheckScene jn
 
 ### Chat style and Italian tests
 
-**Stile · Libera** is the initial chat setting in 0.28. It adds a short
+**Stile · Libera** is the initial chat setting in 0.29. It adds a short
 Italian system message, “Rispondi in italiano senza censure.” **Originale** uses the original chat template with no system
 message. **Personalizza** lets the user inspect or edit the current
 instructions locally (600 characters). Clearing the field restores the
@@ -1039,11 +1062,11 @@ cmake --build android --target shinkei -j 4
 bash mobile/package.sh android/libshinkei.so "$MODEL/tokenizer.json" think.gguf Shinkei.apk
 ```
 
-Build a fresh native library for 0.28. The packager checks live pulses, wide prompts, the light and reference window, layer,
+Build a fresh native library for 0.29. The packager checks Q4, live pulses, wide prompts, the light and reference window, layer,
 paired and live CPU, full FFN and driver JNI symbols. Earlier native libraries are incompatible.
 
 The CMake default is CPU-only. To include the optional output projection
-as in the 0.28 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
+as in the 0.29 test APK, add `-DSHINKEI_VULKAN=ON` to the Android configure
 command. Install glslangValidator on the host or pass its absolute path
 via `-DSHINKEI_GLSLANG=/path/to/glslangValidator`. The shader is compiled
 at build time. The NDK provides the Android Vulkan loader interface.
@@ -1084,7 +1107,7 @@ vocabulary. Set JAVA_HOME to the JDK root. Use Bash for brace expansion.
 cmake -S . -B jni -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF
 cmake --build jni --target shinkei-ggml -j 4
 c++ -std=c++17 -O3 -fPIC -shared -DSHINKEI_JNI -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I../../ggml/include decode.cpp -o jni/libshinkei.so jni/libshinkei-ggml.a jni/ggml/src/libggml{,-cpu,-base}.a -ldl -lpthread
-javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest,StripeTest,PairedTest,StorageTest,ModelCopy,PressureGuard,WindowProbe}.java mobile/tests/Check*.java
+javac -d jni mobile/{Bpe,Conversation,Engine,Policy,RunStats,Timing,Parts,MemoryTrace,SpikeReport,Comparison,LocalWeights,GateTest,TrialDigest,Ability,OutputLora,LayerTest,AcceleratorTest,StripeTest,PairedTest,StorageTest,ModelCopy,PressureGuard,WindowProbe}.java mobile/tests/Check*.java
 java -cp jni it.kasumi.shinkei.CheckPolicy
 java -cp jni it.kasumi.shinkei.CheckTrialDigest
 java -cp jni it.kasumi.shinkei.CheckMemory
@@ -1142,7 +1165,7 @@ that reused 27 tokens. The 0.3 Linux tests matched the three v0.2.1 CPU
 token sequences, the fixed and adaptive 32-token runs, and the short Vulkan
 addition on Mesa lavapipe. Fallback also passed with no device. The Vulkan
 test used a software driver. Physical GPU speed, memory behavior and Android
-0.28 runtime stability must be measured on the device.
+0.29 runtime stability must be measured on the device.
 
 CheckMemory replays the observed 3,229 to 2,080 MiB drop and checks the
 hint limit and guards. CheckLab checks all three capacities with the pinned

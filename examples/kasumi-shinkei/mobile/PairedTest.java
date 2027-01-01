@@ -156,7 +156,7 @@ final class PairedTest {
                 active.sample(battery,false);
             }
             AcceleratorTest.check(stop);
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.28 · B/C sugli stessi ingressi\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.29 · B/C sugli stessi ingressi\n")
                 .append("CPU 5 thread · cache 512 · LoRA ed enn spenti\n")
                 .append(trace.report(begin,end,engine.counters(),from,thermal.getAsInt()))
                 .append("\nEnergia telefono · ").append(meter.report())

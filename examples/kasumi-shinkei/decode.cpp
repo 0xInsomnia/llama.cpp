@@ -26,6 +26,8 @@
 #include "stripe-decode.h"
 #include "paired-ffn.h"
 #include "pulse-decode.h"
+#include "q4-cache.h"
+#include "gate-events.h"
 #include "enn-lab.h"
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -198,6 +200,24 @@ struct engine {
     std::unique_ptr<lab::stripe_decode> stripes;
     std::unique_ptr<lab::paired_inputs> pairs;
     std::unique_ptr<lab::pulse_decode> pulses;
+    std::unique_ptr<lab::q4_cache> q4;
+    std::unique_ptr<lab::gate_events> events;
+    void check_q4() const {
+        if (pulses || mixed || stripes || probe || adapter || q4 || events || backend!="CPU" ||
+            !processed.empty() || !wide.graph || !tail.graph || interrupted.load())
+            throw std::runtime_error("Q4 richiede un motore CPU nuovo");
+    }
+    void attach_q4(const char * path,bool sparse) {
+        check_q4();
+        // Allocate the optional schedule before rebinding shared matrix nodes.
+        std::unique_ptr<lab::gate_events> candidate;
+        if (sparse) candidate=std::make_unique<lab::gate_events>(scratch.get(),graph,model.tensors.get());
+        q4=std::make_unique<lab::q4_cache>(path,scratch.get(),model.tensors.get(),head,
+            std::array<ggml_cgraph *,4>{graph,prefill,tail.graph,wide.graph});
+        events=std::move(candidate);
+        backend=sparse ? "CPU · Q4 a soglia" : "CPU · Q4 denso";
+        active=0;
+    }
     void enable_pulses(bool sparse) {
         if (pulses || mixed || stripes || probe || adapter || backend!="CPU" ||
             !processed.empty() || !wide.graph)
@@ -409,6 +429,7 @@ struct engine {
         }
 #ifdef SHINKEI_JNI
         if (pulses) pulses->replan(requested,pool.get(),plan);
+        if (events) events->replan(requested,pool.get(),plan);
         if (mixed && mixed->enabled) mixed->prepare(requested,pool.get());
 #endif
         active=requested;
@@ -509,6 +530,9 @@ struct engine {
 #ifdef SHINKEI_JNI
         // The mixed projection binder only knows the four-column graph.
         if (mixed || stripes || probe) allow_wide=false;
+        if (q4 && (pulses || mixed || stripes || probe || adapter || striped || strength!=0))
+            throw std::runtime_error("Profili Q4 incompatibili");
+        if (events) events->reset();
         if (pulses) {
             if (mixed || stripes || probe || adapter || striped) throw std::runtime_error("Profili incompatibili");
             pulses->reset();
@@ -554,8 +578,10 @@ struct engine {
             prepare_token(ring[0],pos);
             dirty_rows=pos+1;
 #ifdef SHINKEI_JNI
-            // Keep the entire prompt and first choice on the original path.
-            if (pulses && emitted>0) pulses->compute(emitted);
+            // The sparse schedules start after T1. F and G both use
+            // Q4_K weights throughout, including all prompt blocks.
+            if (events && emitted>0) events->compute(emitted);
+            else if (pulses && emitted>0) pulses->compute(emitted);
             else if (striped && emitted>0) stripes->compute(emitted);
             else
 #endif
@@ -684,6 +710,27 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_enablePulses(
     } catch (const std::exception & e) {
         fail(env,e.what());
     }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Engine_q4File(
+        JNIEnv * env,jclass,jlong ptr,jstring path,jboolean sparse,jobject progress) {
+    auto * d=reinterpret_cast<engine *>(ptr);
+    if (!d || !path) { fail(env,"Motore Q4 non disponibile"); return; }
+    const char * file=env->GetStringUTFChars(path,nullptr);
+    if (!file) return;
+    try {
+        d->check_q4();
+        if (progress) {
+            jmethodID callback=env->GetMethodID(env->GetObjectClass(progress),"onStep","(II)Z");
+            if (callback) lab::q4_cache::build(file,d->model.tensors.get(),d->interrupted,[&](int done) {
+                auto more=env->CallBooleanMethod(progress,callback,done,100);
+                return !env->ExceptionCheck() && more==JNI_TRUE;
+            });
+        } else d->attach_q4(file,sparse);
+    } catch (const std::exception & x) {
+        if (!env->ExceptionCheck()) fail(env,x.what());
+    }
+    env->ReleaseStringUTFChars(path,file);
 }
 
 // Only used by the paired CPU cache test. No second decoder stays resident.
@@ -979,20 +1026,23 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
     jlong values[22]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
                      d ? d->batched : 0,-1,d ? d->projected_ns : 0};
     values[14]=values[15]=-1;
-    // [5] covers both weight mappings in KiB. [14] and [15] split GGUF and INT8. No access to other processes.
+    // [5] covers both weight mappings in KiB. [14] and [15] split GGUF and the local cache. No access to other processes.
     // Avoid interpreting mincore residency on files owned by a document provider.
     if (d && detailed) {
         if (FILE * f=std::fopen("/proc/self/smaps","r")) {
             char line[512];
             const auto address=reinterpret_cast<uintptr_t>(d->model.file.ptr);
-            const auto cache_address=d->cached() ? reinterpret_cast<uintptr_t>(d->mixed->cache->ptr) : 0;
+            const auto cache_address=d->q4 ? reinterpret_cast<uintptr_t>(d->q4->ptr) :
+                d->cached() ? reinterpret_cast<uintptr_t>(d->mixed->cache->ptr) : 0;
+            const size_t cache_bytes=d->q4 ? lab::q4_cache::length :
+                d->cached() ? d->mixed->cache->length : 0;
             int slot=0;
             while (std::fgets(line,sizeof(line),f)) {
                 unsigned long long begin,end,kb;
                 if (std::sscanf(line,"%llx-%llx",&begin,&end)==2) {
                     slot=0;
                     if (begin==address && end-begin>=d->model.file.size) slot=14;
-                    if (cache_address && begin==cache_address && end-begin>=d->mixed->cache->length) slot=15;
+                    if (cache_address && begin==cache_address && end-begin>=cache_bytes) slot=15;
                 } else if (slot && std::sscanf(line,"Rss: %llu",&kb)==1) {
                     values[slot]=static_cast<jlong>(kb);
                     if (values[14]>=0 && (!cache_address || values[15]>=0)) {
@@ -1029,6 +1079,11 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         values[19]=s[0].skipped;
         values[20]=s[1].skipped;
         values[21]=int64_t(s[0].calls)*lab::pulse_decode::groups;
+    }
+    if (d && d->events) {
+        values[18]=d->events->steps;
+        values[19]=d->events->omitted;
+        values[21]=values[18]*lab::gate_events::count*intermediate;
     }
     jlongArray result=env->NewLongArray(22);
     if (result) { env->SetLongArrayRegion(result,0,22,values); }
@@ -1068,7 +1123,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_mixedWeights(
         JNIEnv * env,jclass,jlong ptr,jboolean prepare) {
     auto * d=reinterpret_cast<engine *>(ptr);
     try {
-        if (!d || d->stripes || d->cached()) throw std::runtime_error("Motore non disponibile per il test temporaneo");
+        if (!d || d->stripes || d->cached() || d->q4) throw std::runtime_error("Motore non disponibile per il test temporaneo");
         d->select_mixed(false);
         d->mixed.reset();
         d->processed.clear();
@@ -1151,16 +1206,29 @@ extern "C" JNIEXPORT jint JNICALL Java_it_kasumi_shinkei_Engine_decode(
         const bool hybrid=profile==1;
         const int striped=(profile==2 || profile==3) ? profile-1 : 0;
         const bool pair_capture=profile==4;
+        const bool gate_test=profile==5;
+        if (gate_test) {
+            if (limit!=16 || !baseline || env->GetArrayLength(baseline)!=limit || collect || reuse ||
+                strength!=0 || !decoder->wide.graph || decoder->mixed || decoder->pulses || decoder->stripes ||
+                decoder->adapter || decoder->probe || decoder->capacity!=1024 || decoder->maximum!=5 ||
+                decoder->requested!=5 || !decoder->processed.empty())
+                throw std::runtime_error("Confronto A/F/G non valido");
+            env->GetIntArrayRegion(baseline,0,limit,replay.data());
+            if (env->ExceptionCheck()) return 0;
+            for (int id:replay) if (id<0 || id>=vocab) throw std::runtime_error("Token del test non valido");
+        }
         if (pair_capture && (limit!=32 || !collect || baseline || reuse || strength!=0 ||
             !decoder->probe || decoder->mixed || decoder->stripes || decoder->adapter ||
             decoder->maximum!=5 || decoder->requested!=5 || decoder->capacity!=512 || decoder->backend!="CPU"))
             throw std::runtime_error("Raccolta B/C non valida");
-        if (profile<0 || profile>4 || (striped && (!baseline || !decoder->stripes || strength!=0)) ||
+        if (profile<0 || profile>5 || (striped && (!baseline || !decoder->stripes || strength!=0)) ||
             (decoder->stripes && (collect || hybrid || reuse || decoder->mixed || decoder->adapter)))
             throw std::runtime_error("Sessione FFN isolata");
+        if (decoder->q4 && !gate_test && (profile || baseline || collect || strength!=0))
+            throw std::runtime_error("Sessione Q4 isolata");
         if (decoder->cached() && (hybrid || baseline || collect))
             throw std::runtime_error("Sessione INT8 isolata");
-        if (hybrid || baseline) {
+        if (!gate_test && (hybrid || baseline)) {
             if (limit!=32 || collect || reuse || !baseline || env->GetArrayLength(baseline)!=32 ||
                 (!decoder->mixed && !decoder->stripes))
                 throw std::runtime_error("Confronto non valido");

@@ -83,10 +83,19 @@ final class RunStats {
             "\n"+engine.placement()+" · Tempo CPU "+cpu+
             "\nLettura a blocchi · "+end[6]+" token"+
             (engine.wide() ? " · "+end[16]+"×8 + "+((end[6]-8*end[16]-2*end[17])/4)+"×4 + "+end[17]+"×2" : "")+
-            (engine.cached() ? "\nPesi in RAM · "+rss+"\nGGUF / INT8 finali · "+mib(end[14])+" / "+mib(end[15]) :
+            (engine.cached() || engine.q4() ? "\nPesi in RAM · "+rss+
+                "\nGGUF / "+(engine.q4() ? "Q4" : "INT8")+" finali · "+mib(end[14])+" / "+mib(end[15]) :
                 "\nGGUF in RAM · "+rss)+"\nLetture app "+reads+
             " · Fault maggiori "+delta(before[0],end[0]);
-        if (engine.pulseProfile()!=0) {
+        if (engine.q4()) {
+            report+="\nQ4 · 99 matrici · 406,3 MiB in meno di pesi per token rispetto ad A";
+            if (engine.pulseProfile()==6 && end[21]>0) report+=String.format(Locale.ITALY,
+                    "\nImpulsi da T2 · %d passaggi su 36 livelli"+
+                    "\nRighe FFN up saltate · %.1f%% (%d su %d)"+
+                    "\nPesi evitati rispetto a F · %.1f MiB per passaggio"+
+                    "\nStima dai pesi, esclusi RAM temporanea e accessi alla cache.",
+                    end[18],100.0*end[19]/end[21],end[19],end[21],1440.0*end[19]/end[18]/1048576);
+        } else if (engine.pulseProfile()!=0) {
             report+="\nFFN da T2 · "+end[18]+" passaggi per livello";
             if (end[21]>0) report+=String.format(Locale.ITALY,
                     "\nGruppi saltati · L3 %.1f%% · L4 %.1f%% (su %d per livello)",
