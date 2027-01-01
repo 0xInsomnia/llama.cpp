@@ -178,7 +178,7 @@ final class AcceleratorTest {
             }
             check(stop);
             if (count[0]!=32) throw new IllegalStateException("Mancano campioni");
-            StringBuilder report=new StringBuilder("Shinkei Lab 0.26 · Test impulsi · CPU / enn\n")
+            StringBuilder report=new StringBuilder("Shinkei Lab 0.27 · Test impulsi · CPU / enn\n")
                 .append(fmt("CPU · 5 thread · A originale · LoRA spento · 32 token in %.2f s\n",(end-start)/1e9))
                 .append("Energia telefono · ").append(meter.report()).append("\n").append(meter.diagnostics())
                 .append("\nSolo generazione CPU con prompt e raccolta. Prove successive escluse.");
@@ -227,7 +227,7 @@ final class AcceleratorTest {
             }
             report.append("\n").append(status);
             checkpoint.accept(report.toString());
-            summary.insert(0,"Test isolato · 0.26\n"+status+"\n\n");
+            summary.insert(0,"Test isolato · 0.27\n"+status+"\n\n");
             summary.append("\n\nEnergia telefono · ").append(meter.report());
             return new LayerTest.Result(summary.toString(),report.toString());
         } finally { engine.close(); }

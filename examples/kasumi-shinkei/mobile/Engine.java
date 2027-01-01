@@ -16,7 +16,9 @@ final class Engine implements AutoCloseable {
     static native long[] sampleAdaptive(int capacity,int start,int order);
     private static native long createReference(int fd,int threads,int capacity);
     private static native long createCompact(int fd,int threads,int capacity);
-    private boolean compact;
+    private static native long createWide(int fd,int threads,int capacity);
+    private boolean compact,wide;
+    boolean wide() { return wide; }
     boolean compact() { return compact; }
     private static native double[] layerProbe(long ptr,int layer);
     static native String devices();
@@ -134,18 +136,23 @@ final class Engine implements AutoCloseable {
         open(fd,count,vk,slots,inspect,false);
     }
     void open(int fd,int count,boolean vk,int slots,boolean inspect,boolean small) {
-        openInternal(fd,count,vk,slots,inspect,small,false);
+        openInternal(fd,count,vk,slots,inspect,small,false,false);
+    }
+    void openWide(int fd,int count,int slots) {
+        openInternal(fd,count,false,slots,false,false,false,true);
     }
     void openWindowTest(int fd,boolean reference) {
-        openInternal(fd,5,false,512,false,false,reference);
+        openInternal(fd,5,false,512,false,false,reference,false);
     }
-    private void openInternal(int fd,int count,boolean vk,int slots,boolean inspect,boolean small,boolean reference) {
+    private void openInternal(int fd,int count,boolean vk,int slots,boolean inspect,boolean small,boolean reference,boolean useWide) {
         if (small && (vk || inspect)) throw new IllegalArgumentException("Stato ridotto solo su CPU");
         if (slots!=512 && slots!=1024 && slots!=1536) throw new IllegalArgumentException();
         close();
         if (guard!=null) guard.beforeOpen();
-        long next=reference ? createReference(fd,count,slots) : small ? createCompact(fd,count,slots) : create(fd,count,vk,slots,inspect);
+        long next=useWide ? createWide(fd,count,slots) :
+                reference ? createReference(fd,count,slots) : small ? createCompact(fd,count,slots) : create(fd,count,vk,slots,inspect);
         compact=small;
+        wide=useWide;
         capacity=slots;
         synchronized(this) { handle=next; }
         gpu=vk;
@@ -188,7 +195,7 @@ final class Engine implements AutoCloseable {
     }
 
     @Override public void close() {
-        compact=cached=headOnly=adapterReady=false;
+        wide=compact=cached=headOnly=adapterReady=false;
         long old,saved;
         synchronized(this) { old=handle; handle=0; saved=replay; replay=0; }
         if (old!=0) destroy(old);

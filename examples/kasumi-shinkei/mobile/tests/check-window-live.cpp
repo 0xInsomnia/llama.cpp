@@ -42,8 +42,8 @@ trace generate(engine & e,const std::vector<int> & prompt,int limit,bool reuse) 
     r.total=r.initial+r.decode;
     return r;
 }
-void verify(const engine & a,const engine & b,const trace & x,const trace & y) {
-    if (x.ids!=y.ids || x.prefill!=y.prefill || a.processed!=b.processed) throw std::runtime_error("sequence");
+void verify(const engine & a,const engine & b,const trace & x,const trace & y,bool same_blocks=true) {
+    if (x.ids!=y.ids || (same_blocks && x.prefill!=y.prefill) || a.processed!=b.processed) throw std::runtime_error("sequence");
     if (std::memcmp(x.logits.data(),y.logits.data(),x.logits.size()*sizeof(float))) throw std::runtime_error("logits");
     for (size_t j=0;j<a.states.size();j++)
         if (std::memcmp(a.states[j]->data,b.states[j]->data,ggml_nbytes(a.states[j]))) throw std::runtime_error("state");

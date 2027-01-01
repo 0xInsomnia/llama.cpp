@@ -47,7 +47,19 @@ public final class CheckLight {
         };
         LayerTest.Result result=WindowProbe.run(mock,()->false,s->{},()->0,()->2048,s->saves[0]++);
         require(cases.size()==72 && saves[0]==12 && result.summary.contains("72/72") &&
-                result.summary.contains("-50,0%") && result.full.contains("-20,0%"));
+                result.summary.contains("D usa B · -50,0% (4 casi) · D più rapida in 24/24") &&
+                result.summary.contains("Controllo · D usa C · -50,0% (6 casi) · D più rapida in 36/36") &&
+                result.summary.contains("Cambio C → B · -50,0% (2 casi) · D più rapida in 12/12") &&
+                result.summary.contains("B diretta negli stessi casi · -20,0%"));
+        // Match the route counts of the 0.26 report, with slow controls
+        // and a fault in just one early triplet.
+        result=WindowProbe.run((cap,pos,order)->{
+            int direct=Math.max(0,Math.min(12,pos+12-3*cap/4));
+            return new long[]{750,1000,direct==12 && order<5 ? 600 : 1100,
+                    cap==128 && pos==16 && order==0 ? 1 : 0,0,0,200000,direct};
+        },()->false,s->{},()->0,()->2048,s->{});
+        require(result.summary.contains("20/24") && result.summary.contains("0/35") &&
+                result.summary.contains("0/12") && !result.summary.contains("20/71"));
         WindowProbe.Sample dirty=(cap,pos,order)->new long[]{12000,13000,16000,1,0,0,200000,12};
         result=WindowProbe.run(dirty,()->false,s->{},()->0,()->2048,s->{});
         require(result.summary.contains("incerto") && result.summary.contains("0/72"));

@@ -80,7 +80,10 @@ inline std::array<int64_t,8> sample(int capacity,int start,int order) {
     if (!pool) throw std::runtime_error("Gruppo CPU");
     std::array<std::unique_ptr<graph>,3> m;
     std::array<int64_t,8> out{};
-    for (int j=0;j<3;j++) {
+    // Rotate allocation independently of the timed order. Across six
+    // permutations each method occupies each allocation position twice.
+    for (int slot=0;slot<3;slot++) {
+        const int j=(slot+2*(order/2))%3;
         m[j]=std::make_unique<graph>(capacity,window_path(j+1),pool.get());
         out[6]+=m[j]->bytes();
     }

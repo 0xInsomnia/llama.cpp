@@ -45,7 +45,7 @@ using namespace shinkei;
 using arena = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 constexpr int vocab = 151936;
 constexpr int layers = 36;
-constexpr int batch = 4;
+constexpr int batch = 4, wide_batch = 8;
 constexpr int dense[] = {0, 1, 2, 3, 6, 12, 17, 21, 24, 35};
 
 struct mapping {
@@ -163,10 +163,16 @@ struct engine {
     ggml_cgraph * prefill;
     ggml_tensor * ids;
     // Positions are identical across layers of a given attention type.
-    std::array<window_cache,batch> global{}, ring{};
+    std::array<window_cache,wide_batch> global{}, ring{};
     std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> multi{nullptr, ggml_gallocr_free};
     ggml_cplan pre_plan{};
-    int batched=0;
+    struct prompt_block {
+        ggml_cgraph * graph=nullptr;
+        ggml_tensor * ids=nullptr;
+        std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> alloc{nullptr, ggml_gallocr_free};
+        ggml_cplan plan{};
+    } wide, tail;
+    int batched=0, wide_blocks=0, tail_blocks=0;
     bool prefer_fast=false;
     std::string group;
     std::atomic<bool> interrupted{false};
@@ -213,7 +219,10 @@ struct engine {
     std::vector<int> processed;
 
     engine(int fd, int threads, int context, bool vulkan=false, bool inspect=false, bool compact=false,
-           window_path attention=window_path::original) : capacity(context), model(fd), maximum(threads), requested(threads) {
+           window_path attention=window_path::original, bool wide_prompt=false)
+           : capacity(context), model(fd), maximum(threads), requested(threads) {
+        if (wide_prompt && (compact || inspect || vulkan || attention!=window_path::adaptive))
+            throw std::runtime_error("Wide prefill requires adaptive CPU chat");
         if (context < 1 || context > 4096 || threads < 1 || threads > 32) {
             throw std::runtime_error("Invalid context or thread count");
         }
@@ -263,41 +272,49 @@ struct engine {
         ggml_build_forward_expand(graph, logits);
         if (model.matched != 815) { throw std::runtime_error("Unexpected weight count"); }
 
-        // The second graph shares the weights, state and KV storage. Only
+        // Each prompt graph shares the weights, state and KV storage. Only
         // projections and pointwise ops are batched. The final prompt token
         // still uses the normal decode graph and produces the first logits.
-        prefill=ggml_new_graph_custom(ctx,32768,false);
-        ids=ggml_new_tensor_1d(p,GGML_TYPE_I32,batch);
         auto inputs=[&](int size) -> window_cache {
             return {nullptr,nullptr,ggml_new_tensor_1d(p,GGML_TYPE_I32,1),
                     ggml_new_tensor_1d(p,GGML_TYPE_I32,1),ggml_new_tensor_1d(p,GGML_TYPE_F32,size),
                     attention,new_dispatch(attention)};
         };
-        for (int j=1;j<batch;j++) {
+        for (int j=1;j<(wide_prompt ? wide_batch : batch);j++) {
             global[j]=inputs(capacity);
             ring[j]=inputs(window);
         }
-        model.matched=0;
-        auto * block=ggml_get_rows(ctx,model.get("model.embeddings.weight",width,vocab),ids);
-        size_t bank=0;
-        for (int i=0;i<layers;i++) {
-            model.prefix="model.layers."+std::to_string(i)+".";
-            bool full=std::binary_search(std::begin(dense),std::end(dense),i);
-            auto view=full ? global : ring;
-            for (auto & slot:view) {
-                slot.keys=caches[i].keys;
-                slot.values=caches[i].values;
-                slot.path=caches[i].path;
+        auto prompt_graph=[&](int size,ggml_tensor * & tokens) {
+            auto * target=ggml_new_graph_custom(ctx,size==2 ? 8192 : 32768,false);
+            tokens=ggml_new_tensor_1d(p,GGML_TYPE_I32,size);
+            model.matched=0;
+            auto * block=ggml_get_rows(ctx,model.get("model.embeddings.weight",width,vocab),tokens);
+            size_t bank=0;
+            for (int i=0;i<layers;i++) {
+                model.prefix="model.layers."+std::to_string(i)+".";
+                bool full=std::binary_search(std::begin(dense),std::end(dense),i);
+                auto view=full ? global : ring;
+                for (auto & slot:view) {
+                    slot.keys=caches[i].keys;
+                    slot.values=caches[i].values;
+                    slot.path=caches[i].path;
+                }
+                if (full) {
+                    block=dense_batch(ctx,target,block,view.data(),weights::lookup,&model);
+                } else {
+                    block=hybrid_batch(ctx,target,block,states.at(bank++),view.data(),weights::lookup,&model).output;
+                }
+                ggml_build_forward_expand(target,block);
             }
-            if (full) {
-                block=dense_batch(ctx,prefill,block,view.data(),weights::lookup,&model);
-            } else {
-                block=hybrid_batch(ctx,prefill,block,states.at(bank++),view.data(),weights::lookup,&model).output;
-            }
-            ggml_build_forward_expand(prefill,block);
+            if (model.matched!=813 || bank!=states.size()) throw std::runtime_error("Invalid prefill graph");
+            model.matched+=2; // The norm and head belong to the single-token path.
+            return target;
+        };
+        prefill=prompt_graph(batch,ids);
+        if (wide_prompt) {
+            wide.graph=prompt_graph(wide_batch,wide.ids);
+            tail.graph=prompt_graph(2,tail.ids);
         }
-        if (model.matched!=813 || bank!=states.size()) throw std::runtime_error("Invalid prefill graph");
-        model.matched+=2; // The norm and head belong to the single-token path.
         auto * buft = ggml_backend_cpu_buffer_type();
         multi.reset(ggml_gallocr_new(buft));
         buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(p, buft));
@@ -305,6 +322,13 @@ struct engine {
         if (!buffer || !alloc || !multi || !ggml_gallocr_alloc_graph(alloc.get(), graph) ||
             !ggml_gallocr_alloc_graph(multi.get(),prefill)) {
             throw std::runtime_error("CPU buffer allocation failed");
+        }
+        size_t extra_bytes=0;
+        for (auto * extra:{&wide,&tail}) if (extra->graph) {
+            extra->alloc.reset(ggml_gallocr_new(buft));
+            if (!extra->alloc || !ggml_gallocr_alloc_graph(extra->alloc.get(),extra->graph))
+                throw std::runtime_error("Prompt block allocation failed");
+            extra_bytes+=ggml_gallocr_get_buffer_size(extra->alloc.get(),0);
         }
         // Preserve the original allocation and all dependencies. The very
         // last op projects 2560 hidden values onto the vocabulary. Nothing
@@ -336,7 +360,7 @@ struct engine {
         processed.reserve(capacity);
         std::fprintf(stderr, "layers=36 tensors=%d weights=%zu cache=%zu graph=%zu bytes\n",
                      model.matched, model.file.size, ggml_backend_buffer_get_size(buffer.get()),
-                     ggml_gallocr_get_buffer_size(alloc.get(), 0)+ggml_gallocr_get_buffer_size(multi.get(),0));
+                     ggml_gallocr_get_buffer_size(alloc.get(), 0)+ggml_gallocr_get_buffer_size(multi.get(),0)+extra_bytes);
     }
 
     void configure_pool(const std::string & selected) {
@@ -358,9 +382,17 @@ struct engine {
         plan=ggml_graph_plan(graph,requested,pool.get());
         head_plan=ggml_graph_plan(head,requested,pool.get());
         pre_plan=ggml_graph_plan(prefill,requested,pool.get());
-        work.resize(std::max({plan.work_size,head_plan.work_size,pre_plan.work_size}));
-        plan.work_data=head_plan.work_data=pre_plan.work_data=work.data();
-        for (auto * job:{&plan,&pre_plan,&head_plan}) {
+        for (auto * extra:{&wide,&tail}) if (extra->graph)
+            extra->plan=ggml_graph_plan(extra->graph,requested,pool.get());
+        // The x86 tiled kernel starts at eight columns and changes rounding.
+        // Match the vec_dot path used for four columns and on arm64.
+#if defined(__x86_64__) || defined(__i386__)
+        wide.plan.use_ref=true;
+#endif
+        work.resize(std::max({plan.work_size,head_plan.work_size,pre_plan.work_size,
+                             wide.plan.work_size,tail.plan.work_size}));
+        for (auto * job:{&plan,&pre_plan,&head_plan,&wide.plan,&tail.plan}) {
+            job->work_data=work.data();
             job->abort_callback=[](void * ptr) {
                 return static_cast<engine *>(ptr)->interrupted.load(std::memory_order_relaxed);
             };
@@ -462,27 +494,40 @@ struct engine {
             dirty_rows=0;
             for (auto * state : states) { ggml_set_zero(state); }
         }
-        projections=gpu_steps=batched=0;
+        projections=gpu_steps=batched=wide_blocks=tail_blocks=0;
+        bool allow_wide=wide.graph!=nullptr;
+#ifdef SHINKEI_JNI
+        // The mixed projection binder only knows the four-column graph.
+        if (mixed || stripes || probe) allow_wide=false;
+#endif
         projected_ns=0;
         const int skip = int(processed.size());
         const auto start = std::chrono::steady_clock::now();
         int next = prompt[skip], steps = 0, emitted = 0;
         for (int pos = skip; pos < capacity && emitted < limit; ++pos) {
             prepare();
-            if (pos+batch<int(prompt.size())) {
-                for (int j=0;j<batch;j++) {
-                    ggml_set_i32_1d(ids,j,prompt[pos+j]);
+            // Reserve the final prompt token for the single-step logits.
+            const int remaining=int(prompt.size())-pos-1;
+            if (remaining>=batch || (allow_wide && remaining>=2)) {
+                const int count=allow_wide && remaining>=wide_batch ? wide_batch :
+                                remaining>=batch ? batch : 2;
+                auto * extra=count==wide_batch ? &wide : count==2 ? &tail : nullptr;
+                auto * tokens=extra ? extra->ids : ids;
+                for (int j=0;j<count;j++) {
+                    ggml_set_i32_1d(tokens,j,prompt[pos+j]);
                     prepare_token(global[j],pos+j);
                     prepare_token(ring[j],pos+j);
                 }
-                dirty_rows=pos+batch;
-                if (ggml_graph_compute(prefill,&pre_plan)!=GGML_STATUS_SUCCESS) {
+                dirty_rows=pos+count;
+                if (ggml_graph_compute(extra ? extra->graph : prefill,extra ? &extra->plan : &pre_plan)!=GGML_STATUS_SUCCESS) {
                     throw std::runtime_error("GGML prefill failed");
                 }
-                processed.insert(processed.end(),prompt.begin()+pos,prompt.begin()+pos+batch);
-                steps+=batch;
-                batched+=batch;
-                pos+=batch-1;
+                processed.insert(processed.end(),prompt.begin()+pos,prompt.begin()+pos+count);
+                steps+=count;
+                batched+=count;
+                if (count==wide_batch) ++wide_blocks;
+                if (count==2) ++tail_blocks;
+                pos+=count-1;
                 if (!progress(-1,pos+1)) break;
                 next=prompt[pos+1];
                 continue;
@@ -599,6 +644,17 @@ extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_create(
         return reinterpret_cast<jlong>(new engine(fd, threads, capacity, vulkan, inspect, false, window_path::adaptive));
     } catch (const std::exception & e) {
         fail(env, e.what());
+        return 0;
+    }
+}
+
+// Standard FP32 chat only. Lab comparisons keep their original four-token inputs.
+extern "C" JNIEXPORT jlong JNICALL Java_it_kasumi_shinkei_Engine_createWide(
+        JNIEnv * env, jclass, jint fd, jint threads, jint capacity) {
+    try {
+        return reinterpret_cast<jlong>(new engine(fd,threads,capacity,false,false,false,window_path::adaptive,true));
+    } catch (const std::exception & e) {
+        fail(env,e.what());
         return 0;
     }
 }
@@ -893,7 +949,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         JNIEnv * env, jclass, jlong ptr, jboolean detailed) {
     auto * d=reinterpret_cast<engine *>(ptr);
     struct rusage usage{};
-    jlong values[16]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
+    jlong values[18]={-1,-1,-1,d ? d->projections : 0,d ? d->gpu_steps : 0,-1,
                      d ? d->batched : 0,-1,d ? d->projected_ns : 0};
     values[14]=values[15]=-1;
     // [5] covers both weight mappings in KiB. [14] and [15] split GGUF and INT8. No access to other processes.
@@ -938,8 +994,10 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Engine_metrics(
         std::fclose(f);
     }
     if (d) std::copy(d->phases.begin(),d->phases.end(),values+9);
-    jlongArray result=env->NewLongArray(16);
-    if (result) { env->SetLongArrayRegion(result,0,16,values); }
+    values[16]=d ? d->wide_blocks : 0;
+    values[17]=d ? d->tail_blocks : 0;
+    jlongArray result=env->NewLongArray(18);
+    if (result) { env->SetLongArrayRegion(result,0,18,values); }
     return result;
 }
 

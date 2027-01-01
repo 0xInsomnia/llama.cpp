@@ -57,11 +57,11 @@ if hashlib.sha256(raw).hexdigest() != "b12a8fef70b1da4e8b507d4bca37b4144215546c3
 PYLORA
 fi
 native="$work/lib/arm64-v8a/libshinkei.so"
-# 0.26 requires the reference window, compact state, the paired and live CPU comparisons, full FFN and driver probes.
+# 0.27 requires wide prefill, the reference window, compact state, the paired and live CPU comparisons, full FFN and driver probes.
 strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 "$strip" --strip-unneeded "$1" -o "$native"
 "${strip%/*}/llvm-nm" -D --defined-only "$native" > "$work/symbols"
-for method in sampleAdaptive createReference createCompact layerProbe stripedFFN pairedFFN stripeInfo ennBounded saveReplay stopReplay closeReplay; do
+for method in createWide sampleAdaptive createReference createCompact layerProbe stripedFFN pairedFFN stripeInfo ennBounded saveReplay stopReplay closeReplay; do
     grep " Java_it_kasumi_shinkei_Engine_${method}$" "$work/symbols"
 done
 aapt2 compile --dir "$src/res" -o "$work/res.zip"

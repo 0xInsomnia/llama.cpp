@@ -65,7 +65,7 @@ final class LayerTest {
         try {
             int[] prompt=bpe.prompt("quanto fa 4+4",false);
             int[][] ids=new int[2][TOKENS];
-            StringBuilder info=new StringBuilder("Shinkei Lab 0.26 · Impulsi · 36 livelli\nCPU · 5 thread · A originale · Cache 512 · LoRA spento");
+            StringBuilder info=new StringBuilder("Shinkei Lab 0.27 · Impulsi · 36 livelli\nCPU · 5 thread · A originale · Cache 512 · LoRA spento");
             for (int pass=0;pass<2;pass++) {
                 check(stop);
                 String label=pass==0 ? "Originale" : "Originale con raccolta";

@@ -82,6 +82,7 @@ final class RunStats {
         String report="Thread "+trace+" · "+engine.backend()+gpu+
             "\n"+engine.placement()+" · Tempo CPU "+cpu+
             "\nLettura a blocchi · "+end[6]+" token"+
+            (engine.wide() ? " · "+end[16]+"×8 + "+((end[6]-8*end[16]-2*end[17])/4)+"×4 + "+end[17]+"×2" : "")+
             (engine.cached() ? "\nPesi in RAM · "+rss+"\nGGUF / INT8 finali · "+mib(end[14])+" / "+mib(end[15]) :
                 "\nGGUF in RAM · "+rss)+"\nLetture app "+reads+
             " · Fault maggiori "+delta(before[0],end[0]);

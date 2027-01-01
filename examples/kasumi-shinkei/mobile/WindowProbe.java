@@ -29,17 +29,21 @@ final class WindowProbe {
     private static String change(String name,double[] values,int n) {
         return name+(n==0 ? " · n.d." : fmt(" · %+.1f%% (%d casi)",median(values,n),n));
     }
+    private static String group(String name,double[] values,int n,int wins,int pairs) {
+        return change(name,values,n)+(pairs==0 ? "" : fmt(" · D più rapida in %d/%d",wins,pairs));
+    }
     static LayerTest.Result run(Sample sample,BooleanSupplier stop,Consumer<String> progress,
             IntSupplier thermal,IntSupplier memory,Consumer<String> checkpoint) {
-        StringBuilder report=new StringBuilder("Shinkei Lab 0.26 · Cache leggera · CPU 5 thread\n"+
+        StringBuilder report=new StringBuilder("Shinkei Lab 0.27 · Cache leggera · CPU 5 thread\n"+
             "Solo attenzione · dati sintetici · nessun GGUF\n"+
             "B · diretta    C · 0.25    D · 0.26 adattiva\n"+
             "Mediane in µs per posizione. Scarti calcolati sulle coppie rispetto a C.\n"+
             "6 ordini × 12 posizioni per caso. Riscaldamento escluso.\n"+
             "Escludo le terne con fault, dati mancanti o stato termico variabile. Minimo 4 terne per caso.");
-        int n=CASES.length,checked=0,usable=0,accepted=0,win=0,missing=0,hot=0,paged=0;
+        int n=CASES.length,checked=0,usable=0,missing=0,hot=0,paged=0;
         int level=thermal.getAsInt(),nFull=0,nPrefix=0,nCross=0;
-        double[] full=new double[n],prefix=new double[n],cross=new double[n];
+        double[] full=new double[n],prefix=new double[n],cross=new double[n],baseline=new double[n];
+        int fullWins=0,fullPairs=0,controlWins=0,controlPairs=0,crossWins=0,crossPairs=0;
         long bytes=0;
         for (int[] config:CASES) {
             int cap=config[0],start=config[1],direct=-1;
@@ -82,11 +86,20 @@ final class WindowProbe {
             usable+=clean;
             if (clean>=MIN_CLEAN) {
                 double delta=median(d,clean);
-                if (direct==STEPS) full[nFull++]=delta;
-                else if (direct==0) prefix[nPrefix++]=delta;
-                else cross[nCross++]=delta;
-                win+=faster;
-                accepted+=clean;
+                if (direct==STEPS) {
+                    baseline[nFull]=median(b,clean);
+                    full[nFull++]=delta;
+                    fullWins+=faster;
+                    fullPairs+=clean;
+                } else if (direct==0) {
+                    prefix[nPrefix++]=delta;
+                    controlWins+=faster;
+                    controlPairs+=clean;
+                } else {
+                    cross[nCross++]=delta;
+                    crossWins+=faster;
+                    crossPairs+=clean;
+                }
                 report.append(fmt("\nB %.1f (%+.1f%%) · C %.1f · D %.1f (%+.1f%%)\nD più rapida di C in %d/%d",
                     median(time[0],clean),median(b,clean),median(time[1],clean),median(time[2],clean),delta,faster,clean));
             } else report.append("\nDati insufficienti. Tempi esclusi.");
@@ -94,11 +107,14 @@ final class WindowProbe {
             checkpoint.accept(report.toString());
         }
         String counts=fmt("Terne valide %d/%d · casi utilizzabili %d/%d",usable,n*ROUNDS,nFull+nPrefix+nCross,n);
-        String brief="Cache leggera · 0.26 · uscite identiche bit per bit\n"+counts+"\n"+
-            (accepted==0 ? "Confronto incerto. Nessuna stima." :
-            "Tempo di D rispetto a C · mediana degli scarti per caso\n"+
-            change("D usa B",full,nFull)+"\n"+change("D usa C",prefix,nPrefix)+"\n"+
-            change("Cambio C → B",cross,nCross)+fmt("\nD più rapida di C in %d/%d coppie utilizzabili.",win,accepted))+
+        String brief="Cache leggera · 0.27 · uscite identiche bit per bit\n"+counts+"\n"+
+            (nFull+nPrefix+nCross==0 ? "Confronto incerto. Nessuna stima." :
+            "Scarti rispetto a C · mediana per caso\n"+
+            group("D usa B",full,nFull,fullWins,fullPairs)+"\n"+
+            change("B diretta negli stessi casi",baseline,nFull)+"\n"+
+            group("Cambio C → B",cross,nCross,crossWins,crossPairs)+"\n"+
+            group("Controllo · D usa C",prefix,nPrefix,controlWins,controlPairs)+
+            "\nNel controllo il calcolo è uguale. Lo scarto include la variabilità della misura.")+
             "\nSolo attenzione. La velocità della chat dipende anche dai pesi.";
         report.append(fmt("\n\nBuffer conteggiati · fino a %.1f MiB · thread esclusi\n"+
             "Termico iniziale %d · terne con variazioni %d · con fault %d · incomplete %d\n\n%s",
