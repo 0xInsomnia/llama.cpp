@@ -3,7 +3,7 @@ package it.kasumi.shinkei;
 final class CheckPulseTrial {
     private static void require(boolean good){if(!good)throw new AssertionError();}
     static long[] row(boolean events,long us,long faults){
-        return new long[]{12345,us,faults,32,events?600000:0,events?15:0,events?31:32};
+        return new long[]{12345,us,faults,32,events?600000:0,events?15:0,events?31:32,events?24:0,events?2000000:0};
     }
     static String result(long a,long b,long faults,int level){
         PulseTrial p=new PulseTrial();
@@ -28,6 +28,11 @@ final class CheckPulseTrial {
         long[] bad=row(true,8000000,0);
         bad[6]=29;
         try{test.add(bad,0,0);throw new AssertionError();}catch(IllegalStateException expected){}
+        bad=row(true,8000000,0);bad[8]++;
+        try{test.add(bad,0,0);throw new AssertionError();}catch(IllegalStateException expected){}
+        bad=row(true,8000000,0);bad[7]=0;
+        try{test.add(bad,0,0);throw new AssertionError();}catch(IllegalStateException expected){}
+        require(win.contains("24/32 passi") && win.contains("25,17%"));
         System.out.println("PASS paired durations, order effects, faults, thermal readings, partial and divergent tests");
     }
 }

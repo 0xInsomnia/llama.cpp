@@ -19,7 +19,7 @@ struct Trial {
         Replay r;
         r.steps=phase?32:6;
         if(phase>=2)r.feed.assign(ref.begin(),ref.end()-1);
-        auto result=answer(model,"",task,"","",nullptr,0,0,events?.12f:-1.f,64,5,emit,&engine,&r);
+        auto result=answer(model,"",task,"","",nullptr,0,0,events?.12f:-1.f,64,5,emit,&engine,&r,events);
         if(phase==1)ref=r.choices;
         int matches=0;
         if(phase){

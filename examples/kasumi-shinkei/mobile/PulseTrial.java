@@ -6,22 +6,24 @@ import java.util.Locale;
 final class PulseTrial {
     private final long[][] rows=new long[4][];
     private final boolean[] clean=new boolean[4];
-    private final StringBuilder log=new StringBuilder("Shinkei 0.33 · Qwen3.5 4B · 5 thread\n32 passi per prova · stessi token in ingresso\n");
+    private final StringBuilder log=new StringBuilder("Shinkei 0.34 · Qwen3.5 4B · 5 thread\n32 passi per prova · stessi token in ingresso\n");
     private int count=0;
     static String label(int phase){
         if(phase==0)return "Riscaldamento";
         return phase+"/4 · "+(phase==1 || phase==4?"Denso":"Impulsi");
     }
     void add(long[] row,int before,int after){
-        if(count>=4 || row==null || row.length!=7 || row[3]!=32 || row[0]<0 || row[1]<=0 ||
-           row[4]<0 || row[4]>32L*31*9216 || row[5]<0 || row[5]>31 || row[6]<0 || row[6]>32)
+        if(count>=4 || row==null || row.length!=9 || row[3]!=32 || row[0]<0 || row[1]<=0 ||
+           row[4]<0 || row[4]>32L*31*9216 || row[5]<0 || row[5]>31 || row[6]<0 || row[6]>32 ||
+           row[7]<0 || row[7]>32 || row[8]<0 || row[8]>248320L*row[7] || (row[8]==0)!=(row[7]==0))
             throw new IllegalStateException("Misura incompleta");
         boolean events=count==1||count==2;
-        if(!events && (row[4]!=0 || row[5]!=0 || row[6]!=32))
+        if(!events && (row[4]!=0 || row[5]!=0 || row[6]!=32 || row[7]!=0))
             throw new IllegalStateException("Riferimento denso non riproducibile");
         if(events && (row[5]==0 || row[4]==0))
             throw new IllegalStateException("Impulsi non attivi");
-        if(count==2 && (rows[1][4]!=row[4] || rows[1][5]!=row[5] || rows[1][6]!=row[6]))
+        if(count==2 && (rows[1][4]!=row[4] || rows[1][5]!=row[5] || rows[1][6]!=row[6] ||
+            rows[1][7]!=row[7] || rows[1][8]!=row[8]))
             throw new IllegalStateException("Risultati impulsi non riproducibili");
         rows[count]=row.clone();
         clean[count]=before==0 && after==0 && row[2]==0;
@@ -29,8 +31,8 @@ final class PulseTrial {
             "\n%s · %.2f tok/s · primo %.2f s\nTermico %d → %d · fault %d%s\n",
             label(count+1),32e6/row[1],row[0]/1e6,before,after,row[2],clean[count]?"":" · esclusa"));
         if(events)log.append(String.format(Locale.ITALY,
-            "%d/31 livelli · %.2f%% righe up saltate · scelte uguali %d/32\n",
-            row[5],100.*row[4]/(32.*32*9216),row[6]));
+            "%d/31 livelli · %.2f%% righe up saltate · scelte uguali %d/32\nVocabolario selettivo %d/32 passi · %.2f%% righe saltate\n",
+            row[5],100.*row[4]/(32.*32*9216),row[6],row[7],100.*row[8]/(32.*248320)));
         count++;
     }
     String report(){

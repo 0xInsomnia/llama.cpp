@@ -37,6 +37,7 @@ static string clean(string s) {
     return s;
 }
 #include "dialogue.h"
+#include "lexical.h"
 // Single worker. Keep the sequence only if the next text prompt contains
 // exactly the decoded IDs. Hybrid recurrent memory cannot be rewound.
 struct Session {
@@ -61,7 +62,8 @@ struct Replay {
 };
 struct Response {
     string answer;
-    int reused=0;
+    int reused=0, scans=0;
+    int64_t vocab_skipped=0;
     int kept=0, turns=0, tokens=0, input=0, layers=0, steps=0;
     long major=0;
     int64_t skipped=0;
@@ -69,15 +71,16 @@ struct Response {
     bool cap=false;
     string summary() const {
         char buf[400];
-        snprintf(buf,sizeof(buf),"%d in (%d riusati) · %d out%s · primo %.2f s · %.2f tok/s\nMemoria %d/%d · fault %ld · impulsi %d/31 · salto %.2f%%",
+        snprintf(buf,sizeof(buf),"%d in (%d riusati) · %d out%s · primo %.2f s · %.2f tok/s\nMemoria %d/%d · fault %ld · impulsi %d/31 · righe up −%.2f%%\nVocabolario selettivo %d/%d passi · righe saltate %.2f%%",
             input,reused,tokens,cap?" (limite)":"",first,steps && elapsed>0 ? steps/elapsed : 0.,kept,turns,major,layers,
-            steps?100.*skipped/(steps*32.*pulse::rows):0.);
+            steps?100.*skipped/(steps*32.*pulse::rows):0.,scans,steps,
+            steps?100.*vocab_skipped/(steps*double(lexical::size)):0.);
         return buf;
     }
 };
 static Response answer(const char * model,const char * projector,const string & question,
         const string & prev,const string & last,const unsigned char * rgb,int width,int height,
-        float threshold,int limit,int threads,function<void(const string &)> emit,Session * cache=nullptr,Replay * replay=nullptr) {
+        float threshold,int limit,int threads,function<void(const string &)> emit,Session * cache=nullptr,Replay * replay=nullptr,bool vocab_events=false) {
     auto begin=Clock::now();
     auto major=faults();
     active();
@@ -136,6 +139,7 @@ static Response answer(const char * model,const char * projector,const string & 
     check(bool(c),"Memoria insufficiente per il contesto");
     run.threads=threads;
     run.threshold=threshold;
+    lexical::begin(v,vocab_events && !rgb,dialog.prompt());
     llama_pos pos=out.reused;
     owned<llama_batch_ext,llama_batch_ext_free> b(llama_batch_ext_init(c.get()),llama_batch_ext_free);
     auto process=[&](const llama_token * ids,int n,bool logits){
@@ -223,6 +227,7 @@ static Response answer(const char * model,const char * projector,const string & 
         check(logits,"Risposta vuota");
         llama_token id=max_element(logits,logits+llama_vocab_n_tokens(v))-logits;
         check(isfinite(logits[id]),"Valori non validi");
+        lexical::observe(logits,id,k);
         if(!k) {start=Clock::now();out.first=seconds(begin);}
         if(replay) {
             replay->choices.push_back(id);
@@ -246,6 +251,9 @@ static Response answer(const char * model,const char * projector,const string & 
     out.elapsed=seconds(start); out.major=faults()-major;
     for(auto & s:pulse::stages) if(s.fitted) check(s.calls==out.steps,"Conteggio impulsi incoerente");
     out.skipped=pulse::avoided();
+    out.scans=lexical::partial;
+    out.vocab_skipped=lexical::omitted;
+    check(!lexical::ticks || lexical::ticks==out.steps,"Conteggio vocabolario incoerente");
     if(replay)replay->decode_faults=faults()-initial_faults;
     check(rgb || replay || size_t(pos)==run.ids.size(),"Posizione incoerente");
     b.reset();
@@ -253,7 +261,11 @@ static Response answer(const char * model,const char * projector,const string & 
     rollback.success=true;
     return out;
 }
-#ifdef SHINKEI_SERIES
+#ifdef SHINKEI_VOCAB_TEST
+#include "test-vocab.h"
+#elif defined(SHINKEI_SWEEP)
+#include "sweep.h"
+#elif defined(SHINKEI_SERIES)
 #include "series.h"
 #elif !defined(__ANDROID__) && !defined(SHINKEI_JNI_TEST)
 int main(int argc,char **argv) try {

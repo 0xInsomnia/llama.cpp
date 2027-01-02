@@ -1,5 +1,9 @@
 # Kasumi Shinkei · Android Lab
 
+## Android 0.34 · Selective vocabulary in Italian text mode
+
+[How it works, checks and limitations](LEXICAL.md). Dense remains the default.
+
 ## Android 0.33 · Text session reuse and pulse comparison
 
 [Setup, measurements and checks](SESSION.md). This in-place Lab update reuses the same model downloads.

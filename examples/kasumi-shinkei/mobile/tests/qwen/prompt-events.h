@@ -18,7 +18,11 @@ constexpr const char * arch="qwen35";
 constexpr int width=2560, rows=9728, count=35;
 constexpr const char * arch="qwen3";
 #endif
+#ifdef SHINKEI_SWEEP
+static float risk=.035f;
+#else
 constexpr float risk=.035f;
+#endif
 static_assert(sizeof(float)==sizeof(uint32_t));
 struct stage {
     float mean[rows], threshold[rows];

@@ -47,7 +47,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_it_kasumi_shinkei_Vision_generate(
             env->DeleteLocalRef(a);
             base=now;
             check(!env->ExceptionCheck(),"Interrotto");
-        },pixels?nullptr:&chat);
+        },pixels?nullptr:&chat,nullptr,events && !pixels);
     active();
     return pack(env,r.summary());
 } catch(const exception & e) {
@@ -74,10 +74,10 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Vision_measure(
     });
     active();
     const auto & r=row.result;
-    jlong metrics[]={jlong(r.first*1e6),jlong(r.elapsed*1e6),row.faults,r.steps,r.skipped,r.layers,row.matches};
-    auto data=env->NewLongArray(7);
+    jlong metrics[]={jlong(r.first*1e6),jlong(r.elapsed*1e6),row.faults,r.steps,r.skipped,r.layers,row.matches,r.scans,r.vocab_skipped};
+    auto data=env->NewLongArray(9);
     check(data,"Memoria esaurita");
-    env->SetLongArrayRegion(data,0,7,metrics);
+    env->SetLongArrayRegion(data,0,9,metrics);
     return data;
 } catch(const exception & e){
     release_all();

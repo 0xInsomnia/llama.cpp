@@ -13,7 +13,7 @@ cmake -S "$root" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=O
 cmake --build "$BUILD" --target mtmd -j "${JOBS:-5}"
 run=$(mktemp -d "$BUILD/series.XXXXXXXX")
 c++ -O3 -march=native -std=c++17 -I"$root"/{include,ggml/include,tools/mtmd} -DSHINKEI_SERIES vision.cpp \
-    -Wl,--wrap=ggml_swiglu_split "$BUILD"/tools/mtmd/libmtmd.a "$BUILD"/src/libllama.a \
+    -Wl,--wrap=ggml_swiglu_split,--wrap=ggml_mul_mat_ext "$BUILD"/tools/mtmd/libmtmd.a "$BUILD"/src/libllama.a \
     "$BUILD"/ggml/src/libggml{,-cpu,-base}.a "$BUILD"/vendor/hash/libvendor-hash.a \
     "$BUILD"/vendor/wuffs/libvendor-wuffs.a -lpthread -ldl -o "$run/series"
 echo "Results in $run"

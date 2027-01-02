@@ -1,0 +1,6 @@
+mode,first_us,decode_us,major,steps,up_skipped,layers,matches,partial,vocab_skipped
+warmup,6176321,2542946,0,6,0,0,0,0,0
+dense,2554548,14425658,0,32,0,0,32,0,0
+combined,5685974,14751992,0,32,541450,14,32,25,2603300
+combined,4941069,13967764,0,32,541450,14,32,25,2603300
+dense,3205700,16105321,0,32,0,0,32,0,0
