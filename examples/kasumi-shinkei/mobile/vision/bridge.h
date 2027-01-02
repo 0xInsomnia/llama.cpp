@@ -30,7 +30,7 @@ extern "C" JNIEXPORT void JNICALL Java_it_kasumi_shinkei_Vision_cancel(JNIEnv *,
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_it_kasumi_shinkei_Vision_generate(
     JNIEnv * env,jobject self,jbyteArray home,jbyteArray question,jbyteArray previous,jbyteArray last,
-    jbyteArray pixels,jint w,jint h,jboolean events,jint limit) try {
+    jbyteArray pixels,jint w,jint h,jboolean events,jint limit,jbyteArray system) try {
     initialize();
     if(pixels)chat.clear();
     string dir=bytes(env,home),rgb=bytes(env,pixels);
@@ -47,7 +47,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_it_kasumi_shinkei_Vision_generate(
             env->DeleteLocalRef(a);
             base=now;
             check(!env->ExceptionCheck(),"Interrotto");
-        },pixels?nullptr:&chat,nullptr,events && !pixels);
+        },pixels?nullptr:&chat,nullptr,events && !pixels,bytes(env,system));
     active();
     return pack(env,r.summary());
 } catch(const exception & e) {

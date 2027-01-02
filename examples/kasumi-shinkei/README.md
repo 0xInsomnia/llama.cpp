@@ -1,5 +1,9 @@
 # Kasumi Shinkei · Android Lab
 
+## Android 0.36 · Italian instructions and optional scene notes
+
+[Prompt editor, behavior and host checks](PROMPT.md). Same Qwen and 5B model files.
+
 ## Android 0.35 · Vector calibration and longer text reuse
 
 [Changes, costs and host tests](STARTUP.md). The same Qwen files work across both versions.

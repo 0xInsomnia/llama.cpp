@@ -82,7 +82,7 @@ struct Response {
 };
 static Response answer(const char * model,const char * projector,const string & question,
         const string & prev,const string & last,const unsigned char * rgb,int width,int height,
-        float threshold,int limit,int threads,function<void(const string &)> emit,Session * cache=nullptr,Replay * replay=nullptr,bool vocab_events=false) {
+        float threshold,int limit,int threads,function<void(const string &)> emit,Session * cache=nullptr,Replay * replay=nullptr,bool vocab_events=false,const string & system="") {
     auto begin=Clock::now();
     auto major=faults();
     active();
@@ -121,11 +121,16 @@ static Response answer(const char * model,const char * projector,const string & 
     cp.abort_callback=aborting;
     auto & c=run.context;
     if(rgb || replay || run.threshold!=threshold || run.threads!=threads)run.discard_sequence();
-    Dialogue dialog(question,prev,last,rgb!=nullptr);
+    Dialogue dialog(question,prev,last,rgb!=nullptr,system);
     vector<llama_token> ids(cp.n_ctx);
     auto count=[&](const string & text) {
         return llama_tokenize(v,text.c_str(),text.size(),ids.data(),ids.size(),false,true);
     };
+    if(!system.empty()){
+        int instructions=count(dialog.intro);
+        check(instructions>0 && instructions<=768,
+            "Istruzioni oltre 768 token. Accorcia il prompt o le note della scena.");
+    }
     auto matches=[&](int n){
         return c && !run.ids.empty() && n>=int(run.ids.size())+8 &&
                equal(run.ids.begin(),run.ids.end(),ids.begin());

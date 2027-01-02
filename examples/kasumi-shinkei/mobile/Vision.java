@@ -32,11 +32,12 @@ public final class Vision extends Activity {
         worker.execute(Vision::release);
     }
     private static native void cancel(boolean value);
-    private native byte[] generate(byte[] dir,byte[] question,byte[] previous,byte[] last,byte[] rgb,int w,int h,boolean events,int limit);
+    private native byte[] generate(byte[] dir,byte[] question,byte[] previous,byte[] last,byte[] rgb,int w,int h,boolean events,int limit,byte[] system);
     private volatile boolean stopped;
     private boolean running;
     private TextView status,reply,history;
-    private Button send,attach,reset,setup,auto,compare;
+    private Button send,attach,reset,setup,auto,compare,profileButton;
+    private PromptProfile profile;
     private final Button[] imports=new Button[2];
     private LinearLayout files;
     private ScrollView scroll;
@@ -80,7 +81,7 @@ public final class Vision extends Activity {
     private File data(int i){return new File(getNoBackupFilesDir(),NAME[i]);}
     private boolean ready(int i){return data(i).length()==SIZE[i];}
     private void refresh(){
-        setup.setText((ready(0)?"Testo ✓":"Configura testo")+(ready(1)?"   ·   Visione ✓":"   ·   Aggiungi visione")+"   ▾");
+        setup.setText(!ready(0)?"Configura file ▾":ready(1)?"File · 2/2 ▾":"File · 1/2 ▾");
         for(int i=0;i<2;i++) imports[i].setText(ready(i)?"Verificato ✓":"Importa file");
         compare.setEnabled(!running && ready(0));
         compare.setAlpha(compare.isEnabled()?1f:.45f);
@@ -90,7 +91,7 @@ public final class Vision extends Activity {
         attach.setAlpha(attach.isEnabled()?1f:.45f);
         attach.setText(image==null?"Foto":"Rimuovi");
         send.setText(running?"Stop":"Invia");
-        for(View v:new View[]{pulse,reset,setup,input,imports[0],imports[1]}) v.setEnabled(!running);
+        for(View v:new View[]{pulse,reset,setup,profileButton,input,imports[0],imports[1]}) v.setEnabled(!running);
         if(running) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
@@ -104,15 +105,21 @@ public final class Vision extends Activity {
         try {System.loadLibrary("kasumi35");} catch(UnsatisfiedLinkError e){
             text(root,"Motore Qwen non disponibile su questo dispositivo.",16,PAPER);return;
         }
+        try{
+            profile=new PromptProfile(assetText("kasumi-it.txt"),assetText("scena-it.txt"),
+                getSharedPreferences("dialogo",MODE_PRIVATE).getString("prompt",null));
+        }catch(IOException e){text(root,"Istruzioni mancanti. Reinstalla l’aggiornamento.",16,PAPER);return;}
         LinearLayout title=box(LinearLayout.HORIZONTAL);add(root,title);
-        text(title,"Shinkei  /  0.35",19,LILAC).setTypeface(Typeface.DEFAULT_BOLD);
+        text(title,"Shinkei  /  0.36",19,LILAC).setTypeface(Typeface.DEFAULT_BOLD);
         reset=button(title,"Nuova chat",false,v->{
-            unload();turns.clear();history.setText("");reply.setText("");input.setText("");setPhoto(null);status.setText("Nuova chat · offline");});
+            unload();turns.clear();profile.newChat();profileButton.setText("Prompt");history.setText("");reply.setText("");input.setText("");setPhoto(null);status.setText("Nuova chat · offline");});
         text(root,"Huihui Qwen3.5 · 4B   /   CPU · 5 thread",13,GREEN);
         scroll=new ScrollView(this);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout body=box(LinearLayout.VERTICAL);scroll.addView(body);
-        setup=button(body,"File",false,v->files.setVisibility(files.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        LinearLayout tools=box(LinearLayout.HORIZONTAL);add(root,tools);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        setup=button(tools,"File",false,v->{files.setVisibility(files.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);scroll.scrollTo(0,0);});
+        profileButton=button(tools,"Prompt",false,v->editProfile());
         files=box(LinearLayout.VERTICAL);add(body,files);
         text(files,"Scarica nel browser e importa i file GGUF. Serve spazio per una copia privata. Per la sola chat basta il primo file.",14,PAPER);
         for(int i=0;i<2;i++){
@@ -153,6 +160,62 @@ public final class Vision extends Activity {
         attach=button(buttons,"Foto",false,v->{if(image!=null)setPhoto(null);else pick(2);});
         send=button(buttons,"Invia",true,v->{if(running)stopWork();else ask();});
         refresh();
+    }
+    private String assetText(String file)throws IOException{
+        try(InputStream in=getAssets().open(file);ByteArrayOutputStream data=new ByteArrayOutputStream()){
+            byte[] buf=new byte[2048];
+            for(int n;(n=in.read(buf))!=-1;)data.write(buf,0,n);
+            return new String(data.toByteArray(),UTF_8).trim();
+        }
+    }
+    private EditText editor(LinearLayout parent,String value,int lines){
+        EditText field=new EditText(this);
+        field.setTextColor(PAPER);field.setHintTextColor(0xffbbb5cb);field.setTextSize(15);
+        field.setMinLines(lines);field.setGravity(Gravity.TOP|Gravity.START);
+        field.setText(value);field.setSaveEnabled(false);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        add(parent,field);return field;
+    }
+    private void editProfile(){
+        if(running)return;
+        ScrollView panel=new ScrollView(this);
+        LinearLayout body=box(LinearLayout.VERTICAL);
+        body.setPadding(dp(18),dp(8),dp(18),dp(12));body.setBackgroundColor(DARK);
+        panel.addView(body);
+        text(body,"Il prompt base resta su questo dispositivo. Le modifiche valgono dal prossimo messaggio.",14,GREEN);
+        Switch acting=new Switch(this);
+        acting.setText("Scena · solo questa chat");acting.setTextColor(LILAC);
+        acting.setChecked(profile.acting());add(body,acting);
+        LinearLayout extra=box(LinearLayout.VERTICAL);add(body,extra);
+        text(extra,"Note della scena · massimo 420 caratteri",14,LILAC);
+        EditText notes=editor(extra,profile.notes(),2);
+        notes.setHint("Ruoli, luogo, fatti già avvenuti, tono…");
+        text(extra,"Le note restano nel contesto finché Scena è attiva. Nuova chat le cancella.",13,GREEN);
+        text(extra,profile.scene,14,PAPER).setTextIsSelectable(true);
+        extra.setVisibility(acting.isChecked()?View.VISIBLE:View.GONE);
+        acting.setOnCheckedChangeListener((btn,on)->extra.setVisibility(on?View.VISIBLE:View.GONE));
+        text(body,"Prompt base · massimo 1.800 caratteri",14,LILAC);
+        EditText base=editor(body,profile.base(),5);
+        text(body,"Istruzioni e note possono occupare fino a 768 token. Più sono lunghe, meno spazio resta per la conversazione.",13,GREEN);
+        button(body,"Ripristina testo originale",false,v->base.setText(profile.original));
+        TextView error=text(body,"",14,0xffffabab);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Istruzioni di Kasumi").setView(panel)
+            .setNegativeButton("Annulla",null).setPositiveButton("Salva",null).create();
+        d.show();
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(running)return;
+            try{profile.apply(base.getText().toString(),acting.isChecked(),notes.getText().toString());}
+            catch(IllegalArgumentException ex){
+                error.setText(ex.getMessage());panel.post(()->panel.fullScroll(View.FOCUS_DOWN));return;
+            }
+            SharedPreferences.Editor prefs=getSharedPreferences("dialogo",MODE_PRIVATE).edit();
+            if(profile.base().equals(profile.original))prefs.remove("prompt");
+            else prefs.putString("prompt",profile.base());
+            prefs.apply();
+            profileButton.setText(profile.acting()?"Prompt · Scena":"Prompt");
+            status.setText("Istruzioni aggiornate · cronologia mantenuta");
+            d.dismiss();
+        });
     }
     private void setPhoto(Bitmap b){
         image=b;preview.setImageBitmap(b);preview.setVisibility(b==null?View.GONE:View.VISIBLE);refresh();
@@ -269,7 +332,7 @@ public final class Vision extends Activity {
                     status.setText("Confronto terminato");
                     new AlertDialog.Builder(this).setTitle("Denso e impulsi").setMessage(result)
                         .setNegativeButton("Chiudi",null).setPositiveButton("Copia rapporto",(d,w)->
-                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.35",result))).show();
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.36",result))).show();
                 });
             }finally{release();}
         });
@@ -278,7 +341,7 @@ public final class Vision extends Activity {
         if(running || !ready(0) || !ready(1))return;
         files.setVisibility(View.GONE);
         submit("Controllo visivo…",()->{
-            StringBuilder report=new StringBuilder("Shinkei 0.35 · Qwen3.5 4B · 5 thread\n")
+            StringBuilder report=new StringBuilder("Shinkei 0.36 · Qwen3.5 4B · 5 thread\n")
                 .append(Device.hardware(this)).append("\n").append(Device.sample(this));
             String[] colors={"blu","rosso"};
             int[] inks={0x0044ed,0xec2020};
@@ -298,7 +361,7 @@ public final class Vision extends Activity {
                     partial="";cancel(false);if(stopped)return;
                     String stats=new String(generate(getNoBackupFilesDir().getAbsolutePath().getBytes(UTF_8),
                         "Di che colore è il cerchio? Rispondi con una sola parola.".getBytes(UTF_8),
-                        null,null,pixels,320,320,i==1,12),UTF_8);
+                        null,null,pixels,320,320,i==1,12,null),UTF_8);
                     if(partial.trim().replace(".","").equalsIgnoreCase(colors[i]))hits++;
                     report.append("\n\n").append(phase).append(" · atteso ").append(colors[i])
                         .append(" · letto ").append(partial).append("\n").append(stats);
@@ -311,7 +374,7 @@ public final class Vision extends Activity {
                     status.setText("Controllo terminato");
                     new AlertDialog.Builder(this).setTitle("Vista e impulsi").setMessage(result)
                         .setNegativeButton("Chiudi",null).setPositiveButton("Copia rapporto",(d,w)->
-                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.35",result))).show();
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.36",result))).show();
                 });
             }finally{partial="";testing=false;}
         });
@@ -323,6 +386,7 @@ public final class Vision extends Activity {
         if(raw.isEmpty()&&pic==null){input.requestFocus();return;}
         final String q=raw.isEmpty()?"Descrivi questa immagine in italiano.":raw;
         final boolean events=pulse.isChecked();
+        final byte[] instructions=profile.bytes();
         final byte[] before=turns.column(0),old=turns.column(1);
         ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);
         files.setVisibility(View.GONE);
@@ -342,7 +406,7 @@ public final class Vision extends Activity {
             String summary;
             try {
                 summary=(events?"Impulsi · ":"Denso · ")+new String(
-                    generate(dir,q.getBytes(UTF_8),before,old,rgb,w,h,events,768),UTF_8);
+                    generate(dir,q.getBytes(UTF_8),before,old,rgb,w,h,events,768,instructions),UTF_8);
             } catch(IllegalStateException ex) {
                 if(stopped || !"EMPTY_GENERATION".equals(ex.getMessage()))throw ex;
                 // Retry a blank model stop once. Never restart on resource guards.
@@ -351,7 +415,7 @@ public final class Vision extends Activity {
                 String retry=q+"\nRispondi brevemente. Se manca un dettaglio, chiedilo.";
                 try {
                     summary="Secondo tentativo · denso · "+new String(
-                        generate(dir,retry.getBytes(UTF_8),before,old,rgb,w,h,false,768),UTF_8);
+                        generate(dir,retry.getBytes(UTF_8),before,old,rgb,w,h,false,768,instructions),UTF_8);
                 }catch(IllegalStateException fail){
                     if(!"EMPTY_GENERATION".equals(fail.getMessage()))throw fail;
                     throw new IllegalStateException("Due risposte vuote dal modello. Prova a riformulare la domanda.");

@@ -56,7 +56,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-Shinkei Lab 0.35 includes optional Qwen3.5 4B text and vision inference.
+Shinkei Lab 0.36 includes optional Qwen3.5 4B text and vision inference.
 Weights and projection files are separate downloads from
 https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF
 based on https://huggingface.co/huihui-ai/Huihui-Qwen3.5-4B-abliterated

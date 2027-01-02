@@ -24,6 +24,7 @@ else
     python3 "$src/make-vocab.py" "$2" "$work/assets/vocab.bin"
 fi
 cp "$src/NOTICE.txt" "$src/Apache-2.0.txt" "$work/assets/"
+cp "$src"/vision/{kasumi-it,scena-it}.txt "$work/assets/"
 # Include the additional native dependencies in the app notices.
 root=$(realpath "$src/../../..")
 cat "$root"/vendor/hash/{xxhash/LICENSE,rotate-bits/LICENSE.md,sha256/LICENSE} >> "$work/assets/NOTICE.txt"

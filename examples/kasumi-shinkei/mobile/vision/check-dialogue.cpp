@@ -12,6 +12,12 @@ static string clean(string s){return s;}
 #include "dialogue.h"
 int main(){
     auto count=[](const string & s){return int(s.size());};
+    Dialogue custom("current","","",false,"Scrivi in italiano.");
+    assert(custom.intro=="<|im_start|>system\nScrivi in italiano.<|im_end|>\n");
+    Dialogue customPhoto("leggi","","",true,"Sii precisa.");
+    assert(customPhoto.intro.find("Sii precisa.")!=string::npos && customPhoto.intro.find("trascrizioni")!=string::npos);
+    Dialogue word("Cosa significa fica?","","",false,"Test");
+    assert(word.intro.find("vulva")!=string::npos);
     Dialogue d("current",string("older\0recent",12),string("old\0new",7),false);
     d.fit(2048,768,count);
     assert(d.used==2 && d.prompt().find("older")<d.prompt().find("recent"));

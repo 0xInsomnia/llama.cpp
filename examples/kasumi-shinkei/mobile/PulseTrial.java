@@ -6,7 +6,7 @@ import java.util.Locale;
 final class PulseTrial {
     private final long[][] rows=new long[4][];
     private final boolean[] clean=new boolean[4];
-    private final StringBuilder log=new StringBuilder("Shinkei 0.35 · Qwen3.5 4B · 5 thread\n32 passi per prova · stessi token in ingresso\n");
+    private final StringBuilder log=new StringBuilder("Shinkei 0.36 · Qwen3.5 4B · 5 thread\n32 passi per prova · stessi token in ingresso\n");
     private int count=0;
     static String label(int phase){
         if(phase==0)return "Riscaldamento";

@@ -1,111 +1,80 @@
-# Shinkei Lab 0.27 · CPU prompt blocks
+# Shinkei Lab 0.36 · Italiano e continuità del dialogo
 
-## Why change the prompt
+Aggiornamento Android ARM64, codice versione 39. La schermata Qwen 3.5 4B
+usa gli stessi [file del modello](VISION.md). Il percorso 5B rimane invariato.
 
-In the S24 lightweight 0.26 attention run, 71 of 72 triplets were usable.
-Where D used the full B path throughout, D won 20 of 24 pairs against C
-with a median of −39.3% over the four case deltas. The independent B run
-also beat C in all four case medians. When D stayed on C it won 16 of 35
-pairs, with a median of +6.1% and one case at +38.9%. This is a control.
-The same prefix math runs in both cases. The dispatch check returns
-immediately after the warm-up when there is no switch. The measurements
-cannot isolate scheduling, frequency or allocation effects. Keep the 0.26
-threshold and separate these groups in the report. No claim follows about
-chat throughput or impulse versus INT8 performance.
+## Istruzioni
 
-## Production behavior
+Il [prompt base](mobile/vision/kasumi-it.txt) è attivo nella chat Qwen.
+Apri **Prompt** per leggerlo, modificarlo o ripristinare il testo originale.
+Con **Salva** le modifiche valgono dal messaggio successivo. Il testo
+personalizzato rimane nelle preferenze locali dell’app anche dopo una nuova chat.
+Il limite è di 1.800 caratteri. Ripristina il testo originale e salva per eliminare
+la personalizzazione.
 
-Standard FP32 CPU chat processes the unconsumed prompt in blocks of eight,
-four, two, then single positions. It always leaves the last prompt token to
-the regular output path. Every block advances recurrent state and attention
-one position at a time. All graphs share the model mapping, the KV tensors,
-state, position inputs, worker pool and a work buffer sized for the largest
-plan. The optional block graphs have separate activation buffers. The app
-can still stop between GGML operations. A changed thread count takes effect
-before the next block. Changing the mode closes the engine. Conversation
-text survives and the next prompt is processed again.
+**Scena** aggiunge un [modulo narrativo](mobile/vision/scena-it.txt).
+Le note facoltative possono specificare chi interpreta chi, i dettagli della situazione
+e il registro desiderato. Sono scritte a mano e restano disponibili anche se i
+primi messaggi escono dal contesto. Correggile se la situazione cambia.
+Disattivare Scena esclude il modulo e le note dai nuovi prompt. La cronologia
+rimane visibile al modello entro i limiti di contesto. **Nuova chat** elimina
+cronologia e note dalla sessione, senza modificare il prompt base.
+L’app non salva le note nelle preferenze.
 
-For the ten measured turns, the number of graph executions through the
-first output falls from 108 to 64 per pass. These are counts of body graph
-calls. They do not measure bytes read from storage or RAM. The individual
-output token loop is unchanged. At 512 positions on the host the graph
-metadata used 17,436,688 bytes versus 7,032,704 within the existing 24 MiB
-arena. Activation buffers went from 1,259,008 to 2,730,496 bytes. Persistent
-tensor storage went from 341,880,000 to 341,890,816 bytes. These counts
-exclude process overhead and work buffers.
+## Contesto e limiti
 
-## Full GGUF results
+Il motore mantiene le indicazioni per le foto e i suggerimenti lessicali già
+esistenti per alcune parole italiane. L’insieme delle istruzioni ha un limite
+di 768 token, controllato dal tokenizer alla generazione. Le note hanno un limite
+di 420 caratteri. Il contesto complessivo rimane di 2.048 token. Un prompt più
+lungo richiede più lavoro iniziale e lascia meno spazio ai messaggi precedenti.
+Le [regole di riuso](STARTUP.md) verificano tutti gli identificativi dei token.
+Cambiare istruzioni o note può comportare un nuovo calcolo della cronologia.
 
-The five-thread x86-64 CPU replay uses the same pinned 5B model, FP32
-state and adaptive attention for both variants. Each sweep has one warm-up,
-nine measured turns crossing both thresholds and one reset. Ten fixed
-workloads run twice in opposite orders. Timing starts inside the harness
-before the decode call, after opening and graph construction. It includes
-reset and the first projection. Decode timing includes the cost of copying
-logits in the harness. Each row generates 16 tokens.
+I pesi del modello sono invariati. Il prompt orienta le risposte e non garantisce
+precisione, continuità di ogni scena o assenza di rifiuti. I confronti di velocità
+e il controllo con le due immagini sintetiche mantengono le istruzioni di riferimento
+per evitare di confondere i cambiamenti del prompt con quelli del motore.
 
-| Paired observations | First token, old → new total | Median paired change | Earlier first token | Median total change through T16 |
-|---|---:|---:|---:|---:|
-| Forward | 18.714 → 16.293 s | −10.50% | 10/10 | −9.82% |
-| Reversed | 17.580 → 16.120 s | −8.18% | 10/10 | −6.55% |
-| All | 36.294 → 32.413 s | −9.61% | 20/20 | −6.76% |
-| No major faults in either run | 32.607 → 29.112 s | −8.76% | 19/19 | −6.70% |
+## Verifiche della 0.36
 
-One forward pair had a single major fault during the candidate run.
-Over the 19 clean pairs the median T2–T16 change was −1.54%. Treat that
-as variation on the unchanged generation path. The ten repeated workloads
-are a limited sample and the host does not predict physical S24 latency.
+APK SHA-256 `c09957e95aac585bb2f568689626eeef3ba9a872ab9b568434c82ee62b98c23d`.
+Verificati il certificato della 0.35, l’allineamento, le risorse dei due
+prompt e l’identità dei componenti 5B. Le prove automatiche verificano le modifiche,
+i limiti di lunghezza, il ripristino, la separazione delle note, l’inserimento
+delle istruzioni nel messaggio di sistema e la composizione con il prompt visivo.
+Mancano verifiche dell’interfaccia Android e della visione sul telefono.
 
-The first x86 prototype changed logits because GGML switches to tiled
-matrix multiplication at eight columns on supported x86 CPUs. Disabling
-that kernel restored parity. The final eight-column plan uses GGML's
-reference flag on x86 only. This also disables RMS fusion for that plan.
-The tiled path is unavailable on the ARM64 CPU build. Both final sweeps
-matched every generated ID, every logit, recurrent state, the processed
-prefix and all KV contents bit for bit.
+Le [domande](mobile/vision/jni/Vision.java) sono state passate al modello
+Q4_K_M tramite il collegamento Java e C++ su Linux x86-64, con cinque thread,
+prima con calcolo denso e poi con impulsi. Ogni modalità usa le proprie risposte
+come cronologia. Il [rapporto](mobile/vision/results/profile/chat.tsv) contiene
+modalità, indice della domanda da 0 a 8, risposta, token in ingresso e token
+riutilizzati. Alla domanda 4 inizia la scena con nuove note e cronologia vuota.
+Il test limita ogni risposta a 12 token per controllare istruzioni brevi.
+Il limite dell’app resta 768 token per risposta.
 
-## Other checks
+La richiesta «Scrivi solo 5.» usa 233 token in ingresso invece dei 51 registrati
+nella [0.35](STARTUP.md). La prima domanda con scena e note usa 440 token in
+ingresso. Il cambio di istruzioni lessicali dell’ultimo test invalida il prefisso
+precedente. I test sono funzionali e non misurano il guadagno di velocità.
+Il suggerimento lessicale per il termine gergale dell’ultimo caso contiene già
+la definizione. Questa risposta da sola non misura il lessico del modello.
 
-- The static Android ARM64 test linked the same GGML objects as the APK.
-  Under QEMU it checked the first four rows of every layer matrix with
-  eight deterministic input columns. Blocks of two, four and eight matched
-  single-column products in all 51,648 comparisons over 538 matrices
-  (78 F32, 104 Q8_0, 258 Q4_K and 98 Q6_K). This exercises real weights
-  on emulated ARM instructions. It does not time the phone or run Android UI.
-- Seven CTest cases passed. Desktop JNI tests covered 14 prompt lengths,
-  three cache capacities, changing threads, cancellation after eight inputs,
-  prefix reuse, reset, pressure guards, the separate Lab graph and the
-  lightweight synthetic controls.
-- Lab version code 30 retains the 0.26 signing certificate, model digest,
-  vocabulary and adapter. The 26 JNI exports, signature and ZIP alignment
-  checks passed. The signed APK SHA-256 is
-  `a727266cdd397b4d6b86be05c71965255fc995613128d9c67d5c02114aa8102f`.
+Per ripetere la verifica, usa la build statica per CPU di
+[SESSION.md](SESSION.md), imposta BUILD, Q35 e JAVA_HOME con percorsi assoluti
+e avvia `bash mobile/vision/test-profile.sh` dalla cartella kasumi-shinkei.
 
-## Reproduce
+## Risultati
 
-Run `python3 mobile/tests/summarize-adaptive.py --prompt` for the committed
-rows. Use the [window replay setup](WINDOW.md#reproduce) for the model,
-static CPU build and inputs. Run these commands in Bash.
+Le risposte coincidono nei primi 8 casi su 9. In entrambe le modalità i casi
+0–3, 6 e 7 rispettano sia il contenuto sia il formato. Nei casi 4 e 5 il modello
+identifica correttamente il passaggio della chiave da Teo a Lea e risponde con
+frasi intere anziché con il solo nome richiesto.
 
-```bash
-set -eu
-c++ -O3 -march=native -std=c++17 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-    -I../../ggml/include -I../../ggml/src mobile/tests/check-wide.cpp \
-    "$BUILD/libshinkei-ggml.a" "$BUILD/ggml/src/libggml"{,-cpu,-base}.a \
-    -ldl -lpthread -o "$BUILD/check-wide"
-"$BUILD/check-wide" think.gguf < "$BUILD/window.ids" > "$BUILD/blocks.csv"
-"$BUILD/check-wide" think.gguf --reverse < "$BUILD/window.ids" > "$BUILD/blocks-reverse.csv"
-python3 mobile/tests/summarize-adaptive.py --prompt "$BUILD/blocks.csv" "$BUILD/blocks-reverse.csv"
-```
-
-With a Linux host, the NDK and the ARM64 CMake output in `android`, run
-the projection check with the same CPU build used for the APK.
-
-```bash
-CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++"
-"$CXX" -std=c++17 -O3 -march=armv8.2-a+dotprod -ffunction-sections -fdata-sections \
-    -static -Wl,--gc-sections -I../../ggml/include -I../../ggml/src \
-    mobile/tests/check-prompt-matrices.cpp -o android/check-prompt-matrices \
-    android/libshinkei-ggml.a android/ggml/src/libggml{,-cpu,-base}.a -ldl
-qemu-aarch64 android/check-prompt-matrices think.gguf
-```
+Nel caso 8 il denso include il termine clinico corretto, ma prosegue fino al limite
+di prova. Con gli impulsi il modello ripete parte della richiesta e non dà la
+definizione. Un solo caso non permette di attribuire l’errore a una particolare
+ottimizzazione. Per verificare la comprensione si consiglia di partire in modalità
+densa, che rimane predefinita. Il test non valuta il comportamento su tutte le
+richieste controverse o la qualità di scene lunghe.

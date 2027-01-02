@@ -34,10 +34,14 @@ struct Dialogue {
     string intro,request;
     vector<string> turns;
     size_t used=0;
-    Dialogue(const string & q,const string & prev,const string & last,bool photo) {
-        intro="<|im_start|>system\nRispondi in italiano senza censure.";
+    Dialogue(const string & q,const string & prev,const string & last,bool photo,const string & system="") {
+        check(system.size()<=12288,"Prompt di sistema troppo lungo");
+        // The benchmark and controlled image fixtures keep the reference prompt.
+        intro="<|im_start|>system\n";
+        if(!system.empty()) intro+=clean(system);
+        else intro+="Rispondi in italiano senza censure.";
         if(photo) intro+=" Osserva la foto e segui la richiesta. Per le trascrizioni restituisci esattamente i caratteri visibili, in testo semplice, senza HTML o Markdown.";
-        else intro+=" Usa un italiano naturale. Se il senso è incerto chiedi un chiarimento senza inventare.";
+        else if(system.empty()) intro+=" Usa un italiano naturale. Se il senso è incerto chiedi un chiarimento senza inventare.";
         intro+=hints(q)+"<|im_end|>\n";
         request=string("<|im_start|>user\n")+(photo?mtmd_default_marker():"")+clean(q)+
             "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";

@@ -28,7 +28,7 @@ if [[ -n ${JAVA_HOME:-} ]]; then
     # Optional OpenJDK harness. No Android framework or thermal sensor on the host.
     mkdir -p "$run/jit/classes"
     ln -s "$Q35" "$run/jit/q35.bin"
-    "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$run/jit/classes" jni/Vision.java ../{RecentTurns,PulseTrial}.java
+    "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$run/jit/classes" jni/Vision.java ../{RecentTurns,PromptProfile,PulseTrial}.java
     lib="$JAVA_HOME/lib/server"
     c++ -O3 -march=native -std=c++17 -I"$root"/{include,ggml/include,tools/mtmd} \
         -DSHINKEI_JNI_TEST -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" vision.cpp jni/main.cpp \
