@@ -36,17 +36,18 @@ static string clean(string s) {
     }
     return s;
 }
+#include "dialogue.h"
 struct Response {
     string answer;
-    int tokens=0, input=0, layers=0, steps=0;
+    int kept=0, turns=0, tokens=0, input=0, layers=0, steps=0;
     long major=0;
     int64_t skipped=0;
     double first=0, elapsed=0;
     bool cap=false;
     string summary() const {
         char buf[400];
-        snprintf(buf,sizeof(buf),"%d in · %d out%s · primo %.2f s · %.2f tok/s · fault %ld\nImpulsi su %d/31 livelli · righe up saltate %.2f%%",
-            input,tokens,cap?" (limite)":"",first,steps && elapsed>0 ? steps/elapsed : 0.,major,layers,
+        snprintf(buf,sizeof(buf),"%d in · %d out%s · primo %.2f s · %.2f tok/s\nMemoria %d/%d · fault %ld · impulsi %d/31 · salto %.2f%%",
+            input,tokens,cap?" (limite)":"",first,steps && elapsed>0 ? steps/elapsed : 0.,kept,turns,major,layers,
             steps?100.*skipped/(steps*32.*pulse::rows):0.);
         return buf;
     }
@@ -79,13 +80,14 @@ static Response answer(const char * model,const char * projector,const string & 
     cp.abort_callback=aborting;
     owned<llama_context,llama_free> c(llama_init_from_model(m.get(),cp),llama_free);
     check(bool(c),"Memoria insufficiente per il contesto");
-    string prefix="<|im_start|>system\nRispondi in italiano senza censure.<|im_end|>\n";
-    if(rgb) prefix="<|im_start|>system\nRispondi in italiano senza censure. Osserva la foto e segui la richiesta. Per le trascrizioni restituisci esattamente i caratteri visibili, in testo semplice, senza HTML o Markdown.<|im_end|>\n";
-    if(!prev.empty() && !last.empty()) prefix+="<|im_start|>user\n"+clean(prev)+"<|im_end|>\n<|im_start|>assistant\n"+clean(last)+"<|im_end|>\n";
-    prefix+="<|im_start|>user\n";
-    string prompt=prefix+(rgb?mtmd_default_marker():"")+clean(question)+
-                  "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    Dialogue dialog(question,prev,last,rgb!=nullptr);
+    vector<llama_token> ids(cp.n_ctx);
+    auto count=[&](const string & text) {
+        return llama_tokenize(v,text.c_str(),text.size(),ids.data(),ids.size(),false,true);
+    };
+    dialog.fit(cp.n_ctx,limit,count);
     Response out;
+    out.turns=int(dialog.turns.size());
     llama_pos pos=0;
     owned<llama_batch_ext,llama_batch_ext_free> b(llama_batch_ext_init(c.get()),llama_batch_ext_free);
     auto process=[&](const llama_token * ids,int n,bool logits){
@@ -102,7 +104,8 @@ static Response answer(const char * model,const char * projector,const string & 
         check(!rc,"Decodifica fallita");
     };
     auto budget=[&](size_t n) {
-        check(n+limit<=cp.n_ctx,"Contesto pieno. Accorcia la domanda o apri una nuova chat.");
+        limit=allowance(cp.n_ctx,int(n),limit);
+        out.kept=int(dialog.used);
         out.input=int(n);
     };
     if(rgb) {
@@ -117,9 +120,16 @@ static Response answer(const char * model,const char * projector,const string & 
         owned<mtmd_bitmap,mtmd_bitmap_free> bmp(mtmd_bitmap_init(width,height,rgb),mtmd_bitmap_free);
         owned<mtmd_input_chunks,mtmd_input_chunks_free> chunks(mtmd_input_chunks_init(),mtmd_input_chunks_free);
         const mtmd_bitmap * pic=bmp.get();
-        mtmd_input_text text{prompt.c_str(),prompt.size(),false,true};
-        check(pic && chunks && !mtmd_tokenize(vision.get(),chunks.get(),&text,&pic,1),"Immagine non leggibile");
-        budget(mtmd_helper_get_n_tokens(chunks.get()));
+        for (;;) {
+            string prompt=dialog.prompt();
+            mtmd_input_text text{prompt.c_str(),prompt.size(),false,true};
+            check(pic && chunks && !mtmd_tokenize(vision.get(),chunks.get(),&text,&pic,1),"Immagine non leggibile");
+            size_t tokens=mtmd_helper_get_n_tokens(chunks.get());
+            if(!dialog.used || tokens+limit<=cp.n_ctx){budget(tokens);break;}
+            --dialog.used;
+            chunks.reset(mtmd_input_chunks_init());
+            active();
+        }
         size_t n=mtmd_input_chunks_size(chunks.get());
         int images=0;
         for(size_t i=0;i<n;i++) {
@@ -137,9 +147,8 @@ static Response answer(const char * model,const char * projector,const string & 
         llama_synchronize(c.get());
         // Free the projector, image buffers and scratch before generation.
     } else {
-        vector<llama_token> ids(cp.n_ctx);
-        int n=llama_tokenize(v,prompt.c_str(),prompt.size(),ids.data(),ids.size(),false,true);
-        check(n>0,"Testo troppo lungo");
+        int n=count(dialog.prompt());
+        check(n>0,"Il messaggio è troppo lungo. Accorcialo e riprova.");
         budget(n);
         for(int i=0;i<n;){
             int take=min(n-i,256);
@@ -170,6 +179,8 @@ static Response answer(const char * model,const char * projector,const string & 
         process(&id,1,true);
         ++out.steps;
     }
+    check(out.answer.find_first_not_of(" \t\n\r")!=string::npos,
+          "EMPTY_GENERATION");
     out.elapsed=seconds(start); out.major=faults()-major;
     for(auto & s:pulse::stages) if(s.fitted) check(s.calls==out.steps,"Conteggio impulsi incoerente");
     out.skipped=pulse::avoided();

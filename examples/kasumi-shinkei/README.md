@@ -1,5 +1,9 @@
 # Kasumi Shinkei · Android Lab
 
+## Android 0.32 · Recent turns, context sizing and Italian vocabulary
+
+[Update notes and host checks](DIALOGUE.md). This update reuses the 0.31 private Qwen files and signing identity.
+
 ## Android 0.31 · Offline text and image input
 
 [Setup, measurements and build instructions](VISION.md) for Huihui Qwen3.5 4B with optional selective events. The 5B workflow remains available below the Qwen button. Building this release also requires QWEN_LIB.
