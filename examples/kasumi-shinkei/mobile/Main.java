@@ -168,9 +168,26 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.30   /   SpikingBrain 2.0   ·   5B   ·   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.31   /   Offline",13,LILAC),2);
         add(feed,label(Device.hardware(this),12,MUTED),2);
-        select=button("Importa modello");
+        Button vision=button("Qwen3.5   ·   4B   /   Chat e immagini");
+        paint(vision,true);
+        vision.setOnClickListener(v->{
+            if (running) { Toast.makeText(this,"Attendi la fine della prova",Toast.LENGTH_SHORT).show(); return; }
+            busy();
+            send.setEnabled(false);
+            worker.execute(()->{
+                engine.close();
+                runOnUiThread(()->{
+                    if (isFinishing() || isDestroyed()) return;
+                    idle();
+                    if (foreground) startActivity(new Intent(this,Vision.class));
+                });
+            });
+        });
+        add(feed,vision,14);
+        add(feed,label("SpikingBrain 2.0   ·   5B   /   Lab 0.30",14,LILAC),18);
+        select=button("Importa modello 5B");
         add(feed,select,14);
         export=button("Esporta GGUF");
         export.setOnClickListener(v->saveAs(EXPORT));

@@ -1,7 +1,9 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.kasumi.shinkei.lab.next" android:versionCode="33" android:versionName="0.30">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.kasumi.shinkei.lab.next" android:versionCode="34" android:versionName="0.31">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
-    <application android:label="Shinkei Lab 0.30" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar"
+    <application android:label="Shinkei Lab 0.31" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false" android:extractNativeLibs="true">
+        <activity android:name="it.kasumi.shinkei.Vision" android:exported="false"
+            android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden"/>
         <service android:name="it.kasumi.shinkei.ProbeService" android:process=":probe"
             android:exported="false" android:stopWithTask="true"/>
         <activity android:name="it.kasumi.shinkei.Main" android:exported="true" android:windowSoftInputMode="adjustResize"

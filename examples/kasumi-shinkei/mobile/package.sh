@@ -24,6 +24,10 @@ else
     python3 "$src/make-vocab.py" "$2" "$work/assets/vocab.bin"
 fi
 cp "$src/NOTICE.txt" "$src/Apache-2.0.txt" "$work/assets/"
+# Include the additional native dependencies in the app notices.
+root=$(realpath "$src/../../..")
+cat "$root"/vendor/hash/{xxhash/LICENSE,rotate-bits/LICENSE.md,sha256/LICENSE} >> "$work/assets/NOTICE.txt"
+head -32 "$root/vendor/wuffs/LICENSE" >> "$work/assets/NOTICE.txt"
 python3 - "$3" "$work/assets" <<'PY'
 from pathlib import Path
 import hashlib, struct, sys
@@ -64,6 +68,13 @@ strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 for method in sampleGates q4File enablePulses createWide sampleAdaptive createReference createCompact layerProbe stripedFFN pairedFFN stripeInfo ennBounded saveReplay stopReplay closeReplay; do
     grep " Java_it_kasumi_shinkei_Engine_${method}$" "$work/symbols"
 done
+# Separate CPU runtime for Qwen. Keep the 5B JNI library unchanged.
+vision="$work/lib/arm64-v8a/libkasumi35.so"
+"$strip" --strip-unneeded "${QWEN_LIB:?Set QWEN_LIB}" -o "$vision"
+"${strip%/*}/llvm-nm" -D --defined-only "$vision" > "$work/vision-symbols"
+for method in generate cancel; do
+    grep " Java_it_kasumi_shinkei_Vision_${method}$" "$work/vision-symbols"
+done
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
 # The original Lab signing identity supports an in-place Lab update.
 # Leave the separate developer build intact unless explicitly selected.
@@ -72,7 +83,7 @@ if [[ ${SHINKEI_LAB_UPGRADE:-0} == 1 ]]; then
     variant=(--rename-manifest-package it.kasumi.shinkei.lab)
 fi
 aapt2 link "${variant[@]}" "$work/res.zip" -I "$jar" --manifest "$src/AndroidManifest.xml" -A "$work/assets" -o "$work/unsigned.apk"
-(cd "$work" && zip -q unsigned.apk lib/arm64-v8a/libshinkei.so && cd dex && zip -q ../unsigned.apk classes.dex)
+(cd "$work" && zip -q unsigned.apk lib/arm64-v8a/*.so && cd dex && zip -q ../unsigned.apk classes.dex)
 zipalign -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
 apksigner sign --ks "${KEYSTORE:?Set KEYSTORE}" --ks-pass "file:${PASS_FILE:?Set PASS_FILE}" --out "$4" "$work/aligned.apk"
 apksigner verify --verbose "$4"

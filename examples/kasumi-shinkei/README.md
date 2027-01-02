@@ -1,4 +1,10 @@
-# Kasumi Shinkei · SpikingBrain 2.0 Think on GGML
+# Kasumi Shinkei · Android Lab
+
+## Android 0.31 · Offline text and image input
+
+[Setup, measurements and build instructions](VISION.md) for Huihui Qwen3.5 4B with optional selective events. The 5B workflow remains available below the Qwen button. Building this release also requires QWEN_LIB.
+
+## SpikingBrain 2.0 Think on GGML
 
 Experimental CPU decoder for one 5B text checkpoint. This example builds
 separately from llama.cpp. Only the Shinkei loader understands this GGUF

@@ -2,7 +2,7 @@
 #include <atomic>
 #include <cstdio>
 
-// Host-only linker hook. One decoder, one independent prompt at a time.
+// Static CPU linker hook. One decoder, one independent prompt at a time.
 // The final layer sees only the selected final prompt row, so leave it dense.
 #ifdef SHINKEI_FUSED
 // Pinned static CPU library. The split SwiGLU uses this same vector SiLU.
@@ -27,6 +27,12 @@ struct stage {
     size_t stride=0;
 };
 static stage stages[count];
+#ifdef SHINKEI_SELECTIVE
+// Only calibrate on the final text block. An image or a prompt split
+// into chunks must never be treated as a generated token.
+static bool generating=false, fitting=false;
+static float min_fraction=.12f;
+#endif
 static void reset() {
     for (auto & s:stages) {
         s.calls=s.fitted=0;
@@ -84,12 +90,20 @@ static void calibrate(ggml_tensor * dst,int ith,int,void * user) {
     float floor=float(v/rows)*.0625f+1e-20f;
     for (int j=0;j<rows;j++) sq[j]=std::sqrt(sq[j]+floor);
     std::array<double,4096> loss{};
+#ifdef SHINKEI_SELECTIVE
+    std::array<unsigned,4096> population{};
+#endif
     double energy=0;
     for (int k=0;k<take;k++) for (int j=0;j<rows;j++) {
         float x=raw[k*rows+j],y=up[k*rows+j];
         float g=std::abs(x/(1.f+std::exp(-x)));
         double total=double(g)*y,delta=double(g)*(y-s.mean[j]);
-        loss[bucket(g*sq[j])]+=delta*delta;
+        auto bin=bucket(g*sq[j]);
+        if (bin>=loss.size()) return;
+        loss[bin]+=delta*delta;
+#ifdef SHINKEI_SELECTIVE
+        ++population[bin];
+#endif
         energy+=total*total;
     }
     if (!std::isfinite(energy) || energy<=0) return;
@@ -98,7 +112,15 @@ static void calibrate(ggml_tensor * dst,int ith,int,void * user) {
     while (b<loss.size() && left>=loss[b]) left-=loss[b++];
     if (b>=loss.size()) return;
     for (int j=0;j<rows;j++) s.threshold[j]=edge(b)/sq[j];
+#ifdef SHINKEI_SELECTIVE
+    // Predict whether the cost of checks can be amortized on this layer.
+    // Use the same positions and the same threshold as the error budget.
+    unsigned quiet=0;
+    for (unsigned i=0;i<b;i++) quiet+=population[i];
+    s.fitted=quiet>=min_fraction*rows*take;
+#else
     ++s.fitted;
+#endif
 }
 // In oracle mode the stock dense output is already available in src[1].
 // The skip path has no graph dependency on that matrix product.
@@ -159,6 +181,9 @@ extern "C" ggml_tensor * __wrap_ggml_swiglu_split(ggml_context * ctx,ggml_tensor
         !ggml_get_type_traits_cpu(tr->vec_dot_type)->from_float ||
         ggml_row_size(tr->vec_dot_type,width)>2*width) return stock();
     auto & s=stages[i];
+#ifdef SHINKEI_SELECTIVE
+    if (generating ? (up->ne[1]!=1 || !s.fitted) : (!fitting || up->ne[1]<8)) return stock();
+#endif
     s.stride=w->nb[1];
     ggml_tensor * corrected;
     if (up->ne[1]>1) {
