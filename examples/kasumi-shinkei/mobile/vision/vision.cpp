@@ -45,15 +45,17 @@ struct Session {
     owned<llama_context,llama_free> context{nullptr,llama_free};
     vector<llama_token> ids;
     string path;
+    size_t pairs=0;
     int threads=0;
     float threshold=-1;
     void clear(){
         context.reset();
         model.reset();
         ids.clear();
+        pairs=0;
         path.clear();
     }
-    void discard_sequence(){context.reset();ids.clear();}
+    void discard_sequence(){context.reset();ids.clear();pairs=0;}
 };
 struct Replay {
     vector<llama_token> feed,choices;
@@ -124,15 +126,20 @@ static Response answer(const char * model,const char * projector,const string & 
     auto count=[&](const string & text) {
         return llama_tokenize(v,text.c_str(),text.size(),ids.data(),ids.size(),false,true);
     };
-    dialog.fit(cp.n_ctx,limit,count);
+    auto matches=[&](int n){
+        return c && !run.ids.empty() && n>=int(run.ids.size())+8 &&
+               equal(run.ids.begin(),run.ids.end(),ids.begin());
+    };
     Response out;
     out.turns=int(dialog.turns.size());
     int text_size=0;
+    if(!rgb && c && !run.ids.empty())
+        text_size=dialog.extend(run.pairs,cp.n_ctx,limit,count,matches);
+    if(!text_size)dialog.fit(cp.n_ctx,limit,count);
     if(!rgb){
-        text_size=count(dialog.prompt());
+        if(!text_size)text_size=count(dialog.prompt());
         check(text_size>0,"Il messaggio è troppo lungo. Accorcialo e riprova.");
-        if(c && !run.ids.empty() && text_size>=int(run.ids.size())+8 &&
-                equal(run.ids.begin(),run.ids.end(),ids.begin())) out.reused=int(run.ids.size());
+        if(matches(text_size))out.reused=int(run.ids.size());
         else run.discard_sequence();
     }
     if(!c) c.reset(llama_init_from_model(m.get(),cp));
@@ -258,10 +265,13 @@ static Response answer(const char * model,const char * projector,const string & 
     check(rgb || replay || size_t(pos)==run.ids.size(),"Posizione incoerente");
     b.reset();
     if(rgb || replay || out.cap)run.discard_sequence();
+    else run.pairs=dialog.used+1;
     rollback.success=true;
     return out;
 }
-#ifdef SHINKEI_VOCAB_TEST
+#ifdef SHINKEI_STARTUP
+#include "startup.h"
+#elif defined(SHINKEI_VOCAB_TEST)
 #include "test-vocab.h"
 #elif defined(SHINKEI_SWEEP)
 #include "sweep.h"

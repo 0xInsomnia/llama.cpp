@@ -168,7 +168,7 @@ public final class Main extends Activity {
         clear=button("Nuova chat");
         cell(header,clear,1);
         add(feed,header,0);
-        add(feed,label("Lab 0.34   /   Offline",13,LILAC),2);
+        add(feed,label("Lab 0.35   /   Offline",13,LILAC),2);
         add(feed,label(Device.hardware(this),12,MUTED),2);
         Button vision=button("Qwen3.5   ·   4B   /   Chat e immagini");
         paint(vision,true);

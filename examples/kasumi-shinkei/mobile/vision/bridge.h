@@ -74,10 +74,10 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_it_kasumi_shinkei_Vision_measure(
     });
     active();
     const auto & r=row.result;
-    jlong metrics[]={jlong(r.first*1e6),jlong(r.elapsed*1e6),row.faults,r.steps,r.skipped,r.layers,row.matches,r.scans,r.vocab_skipped};
-    auto data=env->NewLongArray(9);
+    jlong metrics[]={jlong(r.first*1e6),jlong(r.elapsed*1e6),row.faults,r.steps,r.skipped,r.layers,row.matches,r.scans,r.vocab_skipped,r.major};
+    auto data=env->NewLongArray(10);
     check(data,"Memoria esaurita");
-    env->SetLongArrayRegion(data,0,9,metrics);
+    env->SetLongArrayRegion(data,0,10,metrics);
     return data;
 } catch(const exception & e){
     release_all();

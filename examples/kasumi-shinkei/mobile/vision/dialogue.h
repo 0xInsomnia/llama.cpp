@@ -51,6 +51,18 @@ struct Dialogue {
         for(size_t i=turns.size()-used;i<turns.size();i++) s+=turns[i];
         return s+request;
     }
+    // Spend the larger history budget only on a verified, already computed
+    // prefix. Preserve the requested completion room, including the last turn.
+    template<class Count,class Match> int extend(size_t pairs,int context,int requested,
+                                                 Count count,Match matches){
+        if(!pairs || pairs>turns.size())return 0;
+        size_t old=used;
+        used=pairs;
+        int n=count(prompt());
+        if(n>0 && n<=context-requested && matches(n))return n;
+        used=old;
+        return 0;
+    }
     template<class Count> void fit(int context,int requested,Count count) {
         // Budget past turns independently of the current question. Re-tokenize
         // images via mtmd after selection to use their real size.

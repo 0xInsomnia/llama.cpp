@@ -76,6 +76,17 @@ static float edge(unsigned b) {
     std::memcpy(&v,&bits,4);
     return v;
 }
+#if defined(SHINKEI_SELECTIVE) && defined(SHINKEI_FUSED)
+#ifdef SHINKEI_STARTUP
+static bool fast_fit=true;
+#else
+constexpr bool fast_fit=true;
+#endif
+// Single CPU decoder. Keep one block of SiLU output in L1 during fitting.
+// Use the same vector SiLU as fire(), including the pinned ARM NEON path.
+alignas(64) static float fit_gate[512];
+static_assert(rows%512==0);
+#endif
 static void calibrate(ggml_tensor * dst,int ith,int,void * user) {
     if (ith) return;
     auto & s=*static_cast<stage *>(user);
@@ -110,7 +121,14 @@ static void calibrate(ggml_tensor * dst,int ith,int,void * user) {
     double energy=0;
     for (int k=0;k<take;k++) for (int j=0;j<rows;j++) {
         float x=raw[k*rows+j],y=up[k*rows+j];
-        float g=std::abs(x/(1.f+std::exp(-x)));
+        float g;
+#if defined(SHINKEI_SELECTIVE) && defined(SHINKEI_FUSED)
+        if(fast_fit){
+            if(j%512==0)ggml_vec_silu_f32(512,fit_gate,raw+k*rows+j);
+            g=std::abs(fit_gate[j%512]);
+        } else
+#endif
+        g=std::abs(x/(1.f+std::exp(-x)));
         double total=double(g)*y,delta=double(g)*(y-s.mean[j]);
         auto bin=bucket(g*sq[j]);
         if (bin>=loss.size()) return;

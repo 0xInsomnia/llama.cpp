@@ -105,7 +105,7 @@ public final class Vision extends Activity {
             text(root,"Motore Qwen non disponibile su questo dispositivo.",16,PAPER);return;
         }
         LinearLayout title=box(LinearLayout.HORIZONTAL);add(root,title);
-        text(title,"Shinkei  /  0.34",19,LILAC).setTypeface(Typeface.DEFAULT_BOLD);
+        text(title,"Shinkei  /  0.35",19,LILAC).setTypeface(Typeface.DEFAULT_BOLD);
         reset=button(title,"Nuova chat",false,v->{
             unload();turns.clear();history.setText("");reply.setText("");input.setText("");setPhoto(null);status.setText("Nuova chat · offline");});
         text(root,"Huihui Qwen3.5 · 4B   /   CPU · 5 thread",13,GREEN);
@@ -269,7 +269,7 @@ public final class Vision extends Activity {
                     status.setText("Confronto terminato");
                     new AlertDialog.Builder(this).setTitle("Denso e impulsi").setMessage(result)
                         .setNegativeButton("Chiudi",null).setPositiveButton("Copia rapporto",(d,w)->
-                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.34",result))).show();
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.35",result))).show();
                 });
             }finally{release();}
         });
@@ -278,7 +278,7 @@ public final class Vision extends Activity {
         if(running || !ready(0) || !ready(1))return;
         files.setVisibility(View.GONE);
         submit("Controllo visivo…",()->{
-            StringBuilder report=new StringBuilder("Shinkei 0.34 · Qwen3.5 4B · 5 thread\n")
+            StringBuilder report=new StringBuilder("Shinkei 0.35 · Qwen3.5 4B · 5 thread\n")
                 .append(Device.hardware(this)).append("\n").append(Device.sample(this));
             String[] colors={"blu","rosso"};
             int[] inks={0x0044ed,0xec2020};
@@ -311,7 +311,7 @@ public final class Vision extends Activity {
                     status.setText("Controllo terminato");
                     new AlertDialog.Builder(this).setTitle("Vista e impulsi").setMessage(result)
                         .setNegativeButton("Chiudi",null).setPositiveButton("Copia rapporto",(d,w)->
-                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.34",result))).show();
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.35",result))).show();
                 });
             }finally{partial="";testing=false;}
         });

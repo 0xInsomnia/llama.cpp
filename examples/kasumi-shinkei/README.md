@@ -1,5 +1,9 @@
 # Kasumi Shinkei · Android Lab
 
+## Android 0.35 · Vector calibration and longer text reuse
+
+[Changes, costs and host tests](STARTUP.md). The same Qwen files work across both versions.
+
 ## Android 0.34 · Selective vocabulary in Italian text mode
 
 [How it works, checks and limitations](LEXICAL.md). Dense remains the default.
