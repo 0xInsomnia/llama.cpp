@@ -274,7 +274,9 @@ static Response answer(const char * model,const char * projector,const string & 
     rollback.success=true;
     return out;
 }
-#ifdef SHINKEI_STARTUP
+#if defined(SHINKEI_COMPARE_MODELS)
+#include "compare-models.h"
+#elif defined(SHINKEI_STARTUP)
 #include "startup.h"
 #elif defined(SHINKEI_VOCAB_TEST)
 #include "test-vocab.h"

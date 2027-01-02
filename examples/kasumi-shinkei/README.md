@@ -1,5 +1,7 @@
 # Kasumi Shinkei · Android Lab
 
+[Huihui, HauhauCS e Deckard · confronto sul motore della 0.36](MODELS.md)
+
 ## Android 0.36 · Italian instructions and optional scene notes
 
 [Prompt editor, behavior and host checks](PROMPT.md). Same Qwen and 5B model files.
