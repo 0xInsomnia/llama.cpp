@@ -44,7 +44,7 @@ struct Dialogue {
         auto questions=fields(prev),answers=fields(last);
         check(questions.size()==answers.size() && questions.size()<=16,"Cronologia non valida");
         for(size_t i=0;i<questions.size();i++)
-            turns.push_back("<|im_start|>user\n"+questions[i]+"<|im_end|>\n<|im_start|>assistant\n"+answers[i]+"<|im_end|>\n");
+            turns.push_back("<|im_start|>user\n"+questions[i]+"<|im_end|>\n<|im_start|>assistant\n"+(photo?"":"<think>\n\n</think>\n\n")+answers[i]+"<|im_end|>\n");
     }
     string prompt() const {
         string s=intro;

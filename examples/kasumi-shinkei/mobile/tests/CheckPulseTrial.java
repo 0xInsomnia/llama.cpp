@@ -1,0 +1,33 @@
+package it.kasumi.shinkei;
+
+final class CheckPulseTrial {
+    private static void require(boolean good){if(!good)throw new AssertionError();}
+    static long[] row(boolean events,long us,long faults){
+        return new long[]{12345,us,faults,32,events?600000:0,events?15:0,events?31:32};
+    }
+    static String result(long a,long b,long faults,int level){
+        PulseTrial p=new PulseTrial();
+        p.add(row(false,10000000,0),0,0);
+        p.add(row(true,a,faults),0,level);
+        p.add(row(true,b,0),0,0);
+        p.add(row(false,10000000,0),0,0);
+        return p.report();
+    }
+    public static void main(String[] args){
+        String win=result(8000000,9000000,0,0);
+        require(win.contains("-15,0%") && win.contains("Impulsi più rapidi"));
+        require(result(12000000,11000000,0,0).contains("Denso più rapido"));
+        require(result(8000000,11000000,0,0).contains("variabile"));
+        require(result(8000000,9000000,1,0).contains("incerto"));
+        require(result(8000000,9000000,0,-1).contains("incerto"));
+        require(result(8000000,9000000,0,1).contains("incerto"));
+        PulseTrial test=new PulseTrial();
+        require(test.report().contains("parziale"));
+        test.add(row(false,10000000,0),0,0);
+        test.add(row(true,8000000,0),0,0);
+        long[] bad=row(true,8000000,0);
+        bad[6]=29;
+        try{test.add(bad,0,0);throw new AssertionError();}catch(IllegalStateException expected){}
+        System.out.println("PASS paired durations, order effects, faults, thermal readings, partial and divergent tests");
+    }
+}

@@ -37,8 +37,31 @@ static string clean(string s) {
     return s;
 }
 #include "dialogue.h"
+// Single worker. Keep the sequence only if the next text prompt contains
+// exactly the decoded IDs. Hybrid recurrent memory cannot be rewound.
+struct Session {
+    owned<llama_model,llama_model_free> model{nullptr,llama_model_free};
+    owned<llama_context,llama_free> context{nullptr,llama_free};
+    vector<llama_token> ids;
+    string path;
+    int threads=0;
+    float threshold=-1;
+    void clear(){
+        context.reset();
+        model.reset();
+        ids.clear();
+        path.clear();
+    }
+    void discard_sequence(){context.reset();ids.clear();}
+};
+struct Replay {
+    vector<llama_token> feed,choices;
+    int steps=0;
+    long decode_faults=-1;
+};
 struct Response {
     string answer;
+    int reused=0;
     int kept=0, turns=0, tokens=0, input=0, layers=0, steps=0;
     long major=0;
     int64_t skipped=0;
@@ -46,15 +69,15 @@ struct Response {
     bool cap=false;
     string summary() const {
         char buf[400];
-        snprintf(buf,sizeof(buf),"%d in · %d out%s · primo %.2f s · %.2f tok/s\nMemoria %d/%d · fault %ld · impulsi %d/31 · salto %.2f%%",
-            input,tokens,cap?" (limite)":"",first,steps && elapsed>0 ? steps/elapsed : 0.,kept,turns,major,layers,
+        snprintf(buf,sizeof(buf),"%d in (%d riusati) · %d out%s · primo %.2f s · %.2f tok/s\nMemoria %d/%d · fault %ld · impulsi %d/31 · salto %.2f%%",
+            input,reused,tokens,cap?" (limite)":"",first,steps && elapsed>0 ? steps/elapsed : 0.,kept,turns,major,layers,
             steps?100.*skipped/(steps*32.*pulse::rows):0.);
         return buf;
     }
 };
 static Response answer(const char * model,const char * projector,const string & question,
         const string & prev,const string & last,const unsigned char * rgb,int width,int height,
-        float threshold,int limit,int threads,function<void(const string &)> emit) {
+        float threshold,int limit,int threads,function<void(const string &)> emit,Session * cache=nullptr,Replay * replay=nullptr) {
     auto begin=Clock::now();
     auto major=faults();
     active();
@@ -64,9 +87,22 @@ static Response answer(const char * model,const char * projector,const string & 
     pulse::mode=threshold<0?pulse::dense:pulse::skip;
     pulse::min_fraction=threshold;
     pulse::generating=pulse::fitting=false;
+    Session local;
+    Session & run=cache?*cache:local;
+    // A failed call must not leave a partially advanced sequence.
+    struct Rollback {
+        Session & session;
+        bool success=false;
+        ~Rollback(){if(!success) session.clear();}
+    } rollback{run};
+    if(run.path!=model)run.clear();
     auto mp=llama_model_default_params();
     mp.n_gpu_layers=0; mp.progress_callback=loading;
-    owned<llama_model,llama_model_free> m(llama_model_load_from_file(model,mp),llama_model_free);
+    auto & m=run.model;
+    if(!m){
+        m.reset(llama_model_load_from_file(model,mp));
+        run.path=model;
+    }
     active();
     check(bool(m),"Apertura Qwen fallita");
     char arch[64]={};
@@ -78,8 +114,8 @@ static Response answer(const char * model,const char * projector,const string & 
     cp.n_ctx=2048; cp.n_batch=cp.n_ubatch=256;
     cp.n_threads=cp.n_threads_batch=threads; cp.offload_kqv=cp.op_offload=false;
     cp.abort_callback=aborting;
-    owned<llama_context,llama_free> c(llama_init_from_model(m.get(),cp),llama_free);
-    check(bool(c),"Memoria insufficiente per il contesto");
+    auto & c=run.context;
+    if(rgb || replay || run.threshold!=threshold || run.threads!=threads)run.discard_sequence();
     Dialogue dialog(question,prev,last,rgb!=nullptr);
     vector<llama_token> ids(cp.n_ctx);
     auto count=[&](const string & text) {
@@ -88,7 +124,19 @@ static Response answer(const char * model,const char * projector,const string & 
     dialog.fit(cp.n_ctx,limit,count);
     Response out;
     out.turns=int(dialog.turns.size());
-    llama_pos pos=0;
+    int text_size=0;
+    if(!rgb){
+        text_size=count(dialog.prompt());
+        check(text_size>0,"Il messaggio è troppo lungo. Accorcialo e riprova.");
+        if(c && !run.ids.empty() && text_size>=int(run.ids.size())+8 &&
+                equal(run.ids.begin(),run.ids.end(),ids.begin())) out.reused=int(run.ids.size());
+        else run.discard_sequence();
+    }
+    if(!c) c.reset(llama_init_from_model(m.get(),cp));
+    check(bool(c),"Memoria insufficiente per il contesto");
+    run.threads=threads;
+    run.threshold=threshold;
+    llama_pos pos=out.reused;
     owned<llama_batch_ext,llama_batch_ext_free> b(llama_batch_ext_init(c.get()),llama_batch_ext_free);
     auto process=[&](const llama_token * ids,int n,bool logits){
         llama_batch_ext_clear(b.get());
@@ -99,6 +147,7 @@ static Response answer(const char * model,const char * projector,const string & 
             ++pos;
         }
         active();
+        if(pulse::generating)pulse::prepare_step();
         int rc=llama_process(c.get(),LLAMA_PROCESS_TYPE_DECODE,b.get());
         active();
         check(!rc,"Decodifica fallita");
@@ -147,10 +196,10 @@ static Response answer(const char * model,const char * projector,const string & 
         llama_synchronize(c.get());
         // Free the projector, image buffers and scratch before generation.
     } else {
-        int n=count(dialog.prompt());
-        check(n>0,"Il messaggio è troppo lungo. Accorcialo e riprova.");
+        int n=text_size;
         budget(n);
-        for(int i=0;i<n;){
+        run.ids.assign(ids.begin(),ids.begin()+n);
+        for(int i=out.reused;i<n;){
             int take=min(n-i,256);
             if(n-i>256 && n-i<280) take-=24;
             pulse::fitting=(i+take==n);
@@ -161,6 +210,13 @@ static Response answer(const char * model,const char * projector,const string & 
     pulse::fitting=false; pulse::generating=true;
     for(auto & s:pulse::stages) out.layers+=s.fitted;
     auto start=Clock::now();
+    long initial_faults=faults();
+    if(replay) {
+        check(replay->steps>0 && replay->steps<limit &&
+            (replay->feed.empty() || int(replay->feed.size())==replay->steps),"Sequenza non valida");
+        replay->choices.clear();
+        replay->choices.reserve(replay->steps+1);
+    }
     for(int k=0;k<limit;k++){
         active();
         auto logits=llama_get_logits_ith(c.get(),-1);
@@ -168,7 +224,12 @@ static Response answer(const char * model,const char * projector,const string & 
         llama_token id=max_element(logits,logits+llama_vocab_n_tokens(v))-logits;
         check(isfinite(logits[id]),"Valori non validi");
         if(!k) {start=Clock::now();out.first=seconds(begin);}
-        if(llama_vocab_is_eog(v,id)) break;
+        if(replay) {
+            replay->choices.push_back(id);
+            if(k==replay->steps)break;
+            if(!replay->feed.empty())id=replay->feed[k];
+            check(!llama_vocab_is_eog(v,id),"Risposta di riferimento troppo breve");
+        } else if(llama_vocab_is_eog(v,id)) break;
         char buf[2048];
         int n=llama_token_to_piece(v,id,buf,sizeof buf,0,false);
         check(n>=0 && n<=int(sizeof buf),"Token non valido");
@@ -177,6 +238,7 @@ static Response answer(const char * model,const char * projector,const string & 
         emit(out.answer);
         if(k+1==limit){out.cap=true;break;}
         process(&id,1,true);
+        if(!rgb && !replay)run.ids.push_back(id);
         ++out.steps;
     }
     check(out.answer.find_first_not_of(" \t\n\r")!=string::npos,
@@ -184,9 +246,16 @@ static Response answer(const char * model,const char * projector,const string & 
     out.elapsed=seconds(start); out.major=faults()-major;
     for(auto & s:pulse::stages) if(s.fitted) check(s.calls==out.steps,"Conteggio impulsi incoerente");
     out.skipped=pulse::avoided();
+    if(replay)replay->decode_faults=faults()-initial_faults;
+    check(rgb || replay || size_t(pos)==run.ids.size(),"Posizione incoerente");
+    b.reset();
+    if(rgb || replay || out.cap)run.discard_sequence();
+    rollback.success=true;
     return out;
 }
-#if !defined(__ANDROID__) && !defined(SHINKEI_JNI_TEST)
+#ifdef SHINKEI_SERIES
+#include "series.h"
+#elif !defined(__ANDROID__) && !defined(SHINKEI_JNI_TEST)
 int main(int argc,char **argv) try {
     check(argc==6,"model projector threshold limit threads");
     llama_backend_init();

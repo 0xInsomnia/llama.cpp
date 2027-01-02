@@ -22,12 +22,21 @@ public final class Vision extends Activity {
     private static final long[] SIZE={2707514688L,366894720L};
     private static final String[] HASH={"423f10b6ec2d99c3378143d7cd3b80eb4887b3ed92103103ac59173b404f4f7c",
         "650e2af8754b8b10e21debdbaf352cab43cd2435ec8ed56b893b9b581ae4a95c"};
+    private static native void release();
+    private native long[] measure(byte[] home,int phase);
+    private final Runnable expire=()->worker.execute(Vision::release);
+    private boolean loaded;
+    private void unload(){
+        if(!loaded)return;
+        status.removeCallbacks(expire);
+        worker.execute(Vision::release);
+    }
     private static native void cancel(boolean value);
     private native byte[] generate(byte[] dir,byte[] question,byte[] previous,byte[] last,byte[] rgb,int w,int h,boolean events,int limit);
     private volatile boolean stopped;
     private boolean running;
     private TextView status,reply,history;
-    private Button send,attach,reset,setup,auto;
+    private Button send,attach,reset,setup,auto,compare;
     private final Button[] imports=new Button[2];
     private LinearLayout files;
     private ScrollView scroll;
@@ -73,6 +82,8 @@ public final class Vision extends Activity {
     private void refresh(){
         setup.setText((ready(0)?"Testo ✓":"Configura testo")+(ready(1)?"   ·   Visione ✓":"   ·   Aggiungi visione")+"   ▾");
         for(int i=0;i<2;i++) imports[i].setText(ready(i)?"Verificato ✓":"Importa file");
+        compare.setEnabled(!running && ready(0));
+        compare.setAlpha(compare.isEnabled()?1f:.45f);
         auto.setEnabled(!running && ready(0) && ready(1));
         auto.setAlpha(auto.isEnabled()?1f:.45f);
         attach.setEnabled(!running && ready(1));
@@ -94,9 +105,9 @@ public final class Vision extends Activity {
             text(root,"Motore Qwen non disponibile su questo dispositivo.",16,PAPER);return;
         }
         LinearLayout title=box(LinearLayout.HORIZONTAL);add(root,title);
-        text(title,"Shinkei  /  0.32",19,LILAC).setTypeface(Typeface.DEFAULT_BOLD);
+        text(title,"Shinkei  /  0.33",19,LILAC).setTypeface(Typeface.DEFAULT_BOLD);
         reset=button(title,"Nuova chat",false,v->{
-            turns.clear();history.setText("");reply.setText("");input.setText("");setPhoto(null);status.setText("Nuova chat · offline");});
+            unload();turns.clear();history.setText("");reply.setText("");input.setText("");setPhoto(null);status.setText("Nuova chat · offline");});
         text(root,"Huihui Qwen3.5 · 4B   /   CPU · 5 thread",13,GREEN);
         scroll=new ScrollView(this);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -119,7 +130,7 @@ public final class Vision extends Activity {
             if(!running)new AlertDialog.Builder(this).setTitle("Eliminare i file Qwen interni?")
                 .setMessage("I download e il modello 5B restano intatti.").setNegativeButton("Annulla",null)
                 .setPositiveButton("Elimina",(d,w)->{
-                    for(int i=0;i<2;i++)data(i).delete();
+                    unload();for(int i=0;i<2;i++)data(i).delete();
                     setPhoto(null);refresh();status.setText(ready(0)||ready(1)?"Eliminazione incompleta":"Copie interne rimosse");}).show();});
         if(ready(0))files.setVisibility(View.GONE);
         text(body,"Scrivi oppure allega una foto. Uso gli scambi recenti che entrano nel contesto. La foto resta attiva finché la rimuovi.",14,0xffbbb5cb);
@@ -128,7 +139,11 @@ public final class Vision extends Activity {
         preview.setVisibility(View.GONE);add(body,preview);
         reply=text(body,"",18,PAPER);reply.setTextIsSelectable(true);reply.setLineSpacing(dp(3),1f);
         status=text(root,"Offline · testo e una foto per volta",13,GREEN);status.setTextIsSelectable(true);
-        pulse=new Switch(this);pulse.setText("Impulsi selettivi · sperimentali");pulse.setTextColor(LILAC);add(root,pulse);
+        loaded=true;
+        LinearLayout speed=box(LinearLayout.HORIZONTAL);add(root,speed);
+        pulse=new Switch(this);pulse.setText("Impulsi · Lab");pulse.setTextSize(14);pulse.setTextColor(LILAC);add(speed,pulse);
+        compare=button(speed,"Confronta · 4 × 32",false,v->comparePulses());
+        pulse.setOnCheckedChangeListener((btn,checked)->unload());
         input=new EditText(this);input.setHint("Chiedi a Kasumi…");input.setTextColor(PAPER);
         input.setHintTextColor(0xffaaa4bb);input.setMaxLines(4);input.setTextSize(16);add(root,input);
         LinearLayout buttons=box(LinearLayout.HORIZONTAL);add(root,buttons);
@@ -147,11 +162,13 @@ public final class Vision extends Activity {
     }
     private interface Job{void run()throws Exception;}
     private void submit(String label,Job job){
+        status.removeCallbacks(expire);
         running=true;stopped=false;interruption="";refresh();status.setText(label);
         if(waiting){started=SystemClock.elapsedRealtime();status.postDelayed(elapsed,1000);}
         worker.execute(()->{
             try{if(!stopped)job.run();}
             catch(Exception|OutOfMemoryError e){
+                release();
                 String reason=e instanceof OutOfMemoryError?"Memoria esaurita":e.getMessage();
                 runOnUiThread(()->{
                     if(!stopped)status.setText(reason==null?"Operazione fallita":reason);
@@ -160,10 +177,12 @@ public final class Vision extends Activity {
                 waiting=false;status.removeCallbacks(elapsed);
                 if(stopped)status.setText(interruption+" · Puoi riprovare");
                 running=false;refresh();
+                if(!stopped && !isDestroyed() && !isFinishing() && !isChangingConfigurations())status.postDelayed(expire,90000);
             });}
         });
     }
     private void copy(Uri uri,int i)throws Exception{
+        release();
         File dir=getNoBackupFilesDir(),part=new File(dir,NAME[i]+".part");
         part.delete();
         if(dir.getUsableSpace()<SIZE[i]+128L*1048576)throw new IOException("Spazio libero insufficiente per la copia");
@@ -219,11 +238,44 @@ public final class Vision extends Activity {
             });
         }
     }
+    private void tick(long faults){
+        if(!guard.observe(1,System.nanoTime(),faults))guard.finish();
+    }
+    private void comparePulses(){
+        if(running || !ready(0))return;
+        files.setVisibility(View.GONE);
+        submit("Confronto impulsi…",()->{
+            PulseTrial report=new PulseTrial();
+            byte[] home=getNoBackupFilesDir().getAbsolutePath().getBytes(UTF_8);
+            release();
+            cancel(false);
+            try{
+                for(int phase=0;phase<=4;phase++){
+                    if(stopped)return;
+                    String phaseName=PulseTrial.label(phase);
+                    runOnUiThread(()->{if(!stopped)status.setText(phaseName+" · Stessi ingressi");});
+                    guard=Device.protection(this);guard.beforeOpen();guard.begin(System.nanoTime());
+                    int before=Device.thermalLevel(this);
+                    long[] row=measure(home,phase);
+                    guard.finish();
+                    if(phase>0)report.add(row,before,Device.thermalLevel(this));
+                }
+                String result=report.report()+"\n"+Device.hardware(this)+"\n"+Device.sample(this);
+                runOnUiThread(()->{
+                    if(stopped || isFinishing() || isDestroyed())return;
+                    status.setText("Confronto terminato");
+                    new AlertDialog.Builder(this).setTitle("Denso e impulsi").setMessage(result)
+                        .setNegativeButton("Chiudi",null).setPositiveButton("Copia rapporto",(d,w)->
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.33",result))).show();
+                });
+            }finally{release();}
+        });
+    }
     private void selfTest(){
         if(running || !ready(0) || !ready(1))return;
         files.setVisibility(View.GONE);
         submit("Controllo visivo…",()->{
-            StringBuilder report=new StringBuilder("Shinkei 0.32 · Qwen3.5 4B · 5 thread\n")
+            StringBuilder report=new StringBuilder("Shinkei 0.33 · Qwen3.5 4B · 5 thread\n")
                 .append(Device.hardware(this)).append("\n").append(Device.sample(this));
             String[] colors={"blu","rosso"};
             int[] inks={0x0044ed,0xec2020};
@@ -256,7 +308,7 @@ public final class Vision extends Activity {
                     status.setText("Controllo terminato");
                     new AlertDialog.Builder(this).setTitle("Vista e impulsi").setMessage(result)
                         .setNegativeButton("Chiudi",null).setPositiveButton("Copia rapporto",(d,w)->
-                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.32",result))).show();
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Shinkei 0.33",result))).show();
                 });
             }finally{partial="";testing=false;}
         });
@@ -274,6 +326,7 @@ public final class Vision extends Activity {
         history.setText(turns.display(q));
         reply.setText("");partial="";waiting=true;bottom();
         submit(pic==null?"Leggo il testo…":"Analizzo la foto sul dispositivo…",()->{
+            if(pic!=null || Device.headroom(this)<768)release();
             guard=Device.protection(this);guard.beforeOpen();
             int w=0,h=0;byte[] rgb=null;
             if(pic!=null){
@@ -313,11 +366,11 @@ public final class Vision extends Activity {
     private void stopWork(){stopWork("Interrotto con Stop");}
     private void stopWork(String reason){
         if(!running||stopped)return;
-        interruption=reason;stopped=true;cancel(true);status.setText(reason+" · Attendi…");
+        interruption=reason;stopped=true;cancel(true);status.setText(reason+" · Attendi…");unload();
     }
-    @Override protected void onStop(){stopWork("App in secondo piano");super.onStop();}
+    @Override protected void onStop(){stopWork("App in secondo piano");unload();super.onStop();}
     @Override public void onTrimMemory(int level){
         super.onTrimMemory(level);
-        if(level>=TRIM_MEMORY_RUNNING_LOW && level!=TRIM_MEMORY_UI_HIDDEN)stopWork("Avviso RAM Android");
+        if(level>=TRIM_MEMORY_RUNNING_LOW && level!=TRIM_MEMORY_UI_HIDDEN){stopWork("Avviso RAM Android");unload();}
     }
 }

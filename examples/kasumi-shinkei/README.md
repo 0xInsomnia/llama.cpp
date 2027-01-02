@@ -1,5 +1,9 @@
 # Kasumi Shinkei · Android Lab
 
+## Android 0.33 · Text session reuse and pulse comparison
+
+[Setup, measurements and checks](SESSION.md). This in-place Lab update reuses the same model downloads.
+
 ## Android 0.32 · Recent turns, context sizing and Italian vocabulary
 
 [Update notes and host checks](DIALOGUE.md). This update reuses the 0.31 private Qwen files and signing identity.

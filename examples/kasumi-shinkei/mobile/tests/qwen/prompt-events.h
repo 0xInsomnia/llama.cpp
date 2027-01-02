@@ -24,6 +24,9 @@ struct stage {
     float mean[rows], threshold[rows];
     int calls=0, fitted=0;
     std::atomic<int> omitted{0};
+#ifdef SHINKEI_SELECTIVE
+    alignas(64) std::atomic<int> tile{0};
+#endif
     size_t stride=0;
 };
 static stage stages[count];
@@ -32,6 +35,13 @@ static stage stages[count];
 // into chunks must never be treated as a generated token.
 static bool generating=false, fitting=false;
 static float min_fraction=.12f;
+// A worker finishing early can take another tile, including on mixed CPU cores.
+// This is reset by the single caller before a synchronous decode.
+static bool balance=true;
+static void prepare_step() {
+    if(mode==skip && balance) for(auto & s:stages)
+        if(s.fitted) s.tile.store(0,std::memory_order_relaxed);
+}
 #endif
 static void reset() {
     for (auto & s:stages) {
@@ -68,7 +78,7 @@ static void calibrate(ggml_tensor * dst,int ith,int,void * user) {
     auto * up=static_cast<const float *>(dst->src[0]->data);
     auto * raw=static_cast<const float *>(dst->src[1]->data);
     // Keep the entire prompt unchanged, including positions outside the fit.
-    std::memcpy(dst->data,up,ggml_nbytes(dst));
+    if(dst->data!=up) std::memcpy(dst->data,up,ggml_nbytes(dst));
     int n=int(dst->ne[1]), take=std::min(n,24);
     if (take<8) return;
     up+=size_t(n-take)*rows;
@@ -137,25 +147,36 @@ static void fire(ggml_tensor * dst,int ith,int nth,void * user) {
     if (mode!=oracle) ggml_get_type_traits_cpu(traits->vec_dot_type)->from_float(input,q,width);
     int silent=0;
     // Whole 64-row tiles keep vector arithmetic and output lines aligned.
-    int first=64*((rows/64)*ith/nth),end=64*((rows/64)*(ith+1)/nth);
-    static_assert(rows%64==0);
+    const float * base_gate=gate;
+    auto run=[&](int first,int end){
+        const float * active_gate=base_gate;
 #ifdef SHINKEI_FUSED
-    if (mode!=oracle) {
-        ggml_vec_silu_f32(end-first,out+first,gate+first);
-        gate=out;
-    }
+        if (mode!=oracle) {
+            ggml_vec_silu_f32(end-first,out+first,base_gate+first);
+            active_gate=out;
+        }
 #endif
-    for (int j=first;j<end;j++) {
-        const float activation=gate[j];
-        if (s.fitted==1 && mode!=all && std::abs(activation)<s.threshold[j]) {
-            out[j]=s.mean[j];
-            ++silent;
-        } else if (mode==oracle) out[j]=input[j];
-        else traits->vec_dot(width,out+j,0,weights+j*w->nb[1],0,q,0,1);
+        for (int j=first;j<end;j++) {
+            const float activation=active_gate[j];
+            if (s.fitted==1 && mode!=all && std::abs(activation)<s.threshold[j]) {
+                out[j]=s.mean[j];
+                ++silent;
+            } else if (mode==oracle) out[j]=input[j];
+            else traits->vec_dot(width,out+j,0,weights+j*w->nb[1],0,q,0,1);
 #ifdef SHINKEI_FUSED
-        if (mode!=oracle) out[j]*=activation;
+            if (mode!=oracle) out[j]*=activation;
 #endif
-    }
+        }
+    };
+    static_assert(rows%128==0);
+#ifdef SHINKEI_SELECTIVE
+    if(balance && mode==skip) {
+        constexpr int tile=128;
+        for(int start;(start=s.tile.fetch_add(tile,std::memory_order_relaxed))<rows;)
+            run(start,start+tile);
+    } else
+#endif
+    run(64*((rows/64)*ith/nth),64*((rows/64)*(ith+1)/nth));
     s.omitted.fetch_add(silent,std::memory_order_relaxed);
 }
 } // namespace pulse
@@ -187,8 +208,13 @@ extern "C" ggml_tensor * __wrap_ggml_swiglu_split(ggml_context * ctx,ggml_tensor
     s.stride=w->nb[1];
     ggml_tensor * corrected;
     if (up->ne[1]>1) {
+#ifdef SHINKEI_SELECTIVE
+        ggml_tensor * args[]={gate};
+        corrected=ggml_custom_inplace(ctx,up,args,1,calibrate,1,&s);
+#else
         ggml_tensor * args[]={up,gate};
         corrected=ggml_custom_4d(ctx,GGML_TYPE_F32,rows,up->ne[1],1,1,args,2,calibrate,1,&s);
+#endif
     } else {
 #ifdef SHINKEI_FUSED
         if (mode!=oracle) {

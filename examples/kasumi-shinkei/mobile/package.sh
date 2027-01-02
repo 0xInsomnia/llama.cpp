@@ -72,7 +72,7 @@ done
 vision="$work/lib/arm64-v8a/libkasumi35.so"
 "$strip" --strip-unneeded "${QWEN_LIB:?Set QWEN_LIB}" -o "$vision"
 "${strip%/*}/llvm-nm" -D --defined-only "$vision" > "$work/vision-symbols"
-for method in generate cancel; do
+for method in generate cancel release measure; do
     grep " Java_it_kasumi_shinkei_Vision_${method}$" "$work/vision-symbols"
 done
 aapt2 compile --dir "$src/res" -o "$work/res.zip"
