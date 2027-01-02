@@ -31,6 +31,9 @@ paired Q6_K and INT8 measurements, live decoding and Fast answers.
 [Attention cache study](WINDOW.md) · In-place value updates, skipping masked
 positions, bitwise comparisons and full-model CPU measurements.
 
+[Qwen CPU study](QWEN-EVENTS.md) · Prompt-calibrated pulses for two 4B models,
+Italian answers and a separate Qwen3.5 2B control. Host only.
+
 [Impulse study](IMPULSES.md) · Silent INT8 groups, resting values,
 conditional Q4 rows and Italian generation checks. Host only.
 
